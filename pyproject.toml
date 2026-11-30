@@ -53,11 +53,11 @@ classifiers = [
 ]
 dependencies = [
     "mcp>=2.3.0",
-    "fastmcp>=4.2.5",
+    "fastmcp>=4.2.6",
     # certifi floor from FastMCP's October 2026 certificate authority incident notice:
     # https://github.com/PrefectHQ/fastmcp/blob/main/SECURITY.md#certificate-authority-incident-october-2026
     # snowflake-connector-python verifies Snowflake TLS against certifi's bundle.
-    "certifi>=2026.10.23",
+    "certifi>=2026.11.20",
     "snowflake-connector-python>=5.2.0",
     "snowflake-core>=1.14.0",
     "pydantic>=2.14.4",
@@ -69,16 +69,16 @@ dependencies = [
 [project.optional-dependencies]
 # Code Mode is optional. The sandbox ships as fastmcp's code-mode extra.
 code-mode = [
-    "fastmcp[code-mode]>=4.2.5",
+    "fastmcp[code-mode]>=4.2.6",
 ]
 dev = [
-    "fastmcp[code-mode]>=4.2.5",
+    "fastmcp[code-mode]>=4.2.6",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.4.1.post1",
     "pytest-cov>=7.1.0",
     "opentelemetry-sdk>=1.45.2,<1.46",
     "mypy>=2.4.1",
-    "ruff>=0.17.5",
+    "ruff>=0.17.6",
     "build>=1.6.1",
     "twine>=7.0.0",
 ]
