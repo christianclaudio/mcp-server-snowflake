@@ -1425,7 +1425,7 @@ requires-dist = [
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.6.1" },
     { name = "certifi", specifier = ">=2026.11.20" },
     { name = "cryptography", specifier = ">=50.0.2" },
-    { name = "fastmcp", specifier = ">=4.2.5" },
+    { name = "fastmcp", specifier = ">=4.2.6" },
     { name = "fastmcp", extras = ["code-mode"], marker = "extra == 'code-mode'", specifier = ">=4.2.6" },
     { name = "fastmcp", extras = ["code-mode"], marker = "extra == 'dev'", specifier = ">=4.2.6" },
     { name = "httpx", specifier = ">=0.28.1" },
