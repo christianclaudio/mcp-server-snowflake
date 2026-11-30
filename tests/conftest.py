@@ -20,6 +20,7 @@ import pytest
 
 import snowflake_mcp.server as server_mod
 from snowflake_mcp.auth import ALLOW_UNAUTHENTICATED_BIND_ENV, AUTH_TOKEN_ENV
+from snowflake_mcp.errors import clear_identities
 
 # The floor test drives a child pytest with this plugin's pytester fixture.
 pytest_plugins = ["pytester"]
@@ -110,6 +111,7 @@ def _clear_http_auth_env(
     for name in _CATALOG_ENV_NAMES:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(server_mod, "_default_mcp", None)
+    clear_identities()
     # A live item keeps the real Snowflake home. Offline tests must not read it.
     if request.node.get_closest_marker("live") is not None:
         yield

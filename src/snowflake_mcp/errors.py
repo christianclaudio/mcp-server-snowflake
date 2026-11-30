@@ -83,6 +83,47 @@ _KEY_CLOSE = r"(?:\\?[\"'])?"
 # The fixed mask: the same string whatever the secret's length (template #67).
 MASK = "[REDACTED]"
 
+# The active Snowflake user and account identifier, registered by ``SnowflakeClient`` before
+# each connect (``register_identity``). Every message ``redact_secrets`` scrubs has them
+# masked as whole words, case-insensitive, so connector errors and logs never name them.
+_IDENTITY_MIN_LEN = 3
+_identities: set[str] = set()
+_identity_pattern: re.Pattern[str] | None = None
+
+
+def register_identity(user: str | None, account: str | None) -> None:
+    """Mask ``user`` and ``account`` (and the account's locator before any ``.``) from now on.
+
+    Values from earlier connections stay registered, so a switch never unmasks the previous
+    user. Values shorter than ``_IDENTITY_MIN_LEN`` are skipped.
+    """
+    global _identity_pattern
+    candidates = [user or "", account or "", (account or "").split(".", 1)[0]]
+    added = False
+    for value in candidates:
+        value = value.strip()
+        if len(value) >= _IDENTITY_MIN_LEN and value.lower() not in _identities:
+            _identities.add(value.lower())
+            added = True
+    if added:
+        alternatives = "|".join(re.escape(value) for value in sorted(_identities, key=len, reverse=True))
+        _identity_pattern = re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)", re.IGNORECASE)
+
+
+def clear_identities() -> None:
+    """Forget every registered identity (tests start from a clean slate)."""
+    global _identity_pattern
+    _identities.clear()
+    _identity_pattern = None
+
+
+def _mask_identities(text: str) -> str:
+    """Replace each registered user or account identifier in ``text`` with ``MASK``."""
+    if _identity_pattern is None:
+        return text
+    return _identity_pattern.sub(MASK, text)
+
+
 # The value of an escaped quote one level down (``\"...\"`` inside a serialized string).
 _ESCAPED_VALUE = r"(?:\\\\\\\"|\\\\\\\\|\\\\[^\\\"]|[^\\\"])*"
 
@@ -286,7 +327,8 @@ def redact_secrets(text: str, extra_secret: str | None = None) -> str:
     """Scrub sensitive credentials, tokens, and authorization headers from text.
 
     The configured Snowflake secrets (``SNOWFLAKE_PASSWORD``, ``SNOWFLAKE_TOKEN``, ...) and an
-    optional ``extra_secret`` are replaced literally first, then the house rules run, then the
+    optional ``extra_secret`` are replaced literally first, then the registered user and account
+    (``register_identity``) as whole words in any case, then the house rules run, then the
     Snowflake extras (``_SNOWFLAKE_PATTERNS``).
     """
     if not text:
@@ -297,6 +339,7 @@ def redact_secrets(text: str, extra_secret: str | None = None) -> str:
             text = text.replace(secret, MASK)
     if extra_secret and len(extra_secret) >= 4 and extra_secret in text:
         text = text.replace(extra_secret, MASK)
+    text = _mask_identities(text)
     sanitized = _mask_bracket_values(text)
     for pattern in SECRET_PATTERNS:
         sanitized = pattern.sub(lambda m: m.group(1) + MASK, sanitized)

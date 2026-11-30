@@ -69,6 +69,42 @@ def _redact_text(text: str, *, is_error: bool) -> str:
     return text
 
 
+class RedactingLogFilter(logging.Filter):
+    """Redact a record's message and exception before any handler formats it.
+
+    FastMCP logs a tool's escaped exception, traceback included, inside the tool layer,
+    before any middleware sees it (``Error calling tool ...``). This filter rewrites the
+    message with ``redact_message`` and swaps ``exc_info`` for a redacted copy of the
+    exception (the traceback frames stay), so the user, account and secrets never reach a
+    log handler.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        safe = redact_message(message)
+        if safe != message:
+            record.msg = safe
+            record.args = None
+        exc = record.exc_info[1] if record.exc_info else None
+        if isinstance(exc, Exception):
+            tb = exc.__traceback__
+            rewritten = _redacted_exception(exc)
+            if rewritten is not exc:
+                record.exc_info = (type(rewritten), rewritten, tb)
+                record.exc_text = None
+        return True
+
+
+_FASTMCP_TOOL_LOGGER = "fastmcp.server.server"
+
+
+def install_log_redaction() -> None:
+    """Attach ``RedactingLogFilter`` to FastMCP's tool-call logger once."""
+    target = logging.getLogger(_FASTMCP_TOOL_LOGGER)
+    if not any(isinstance(existing, RedactingLogFilter) for existing in target.filters):
+        target.addFilter(RedactingLogFilter())
+
+
 def redact_tool_result(result: Any) -> Any:
     """Redact secrets in a tool result. Non-tool results pass through.
 
