@@ -457,6 +457,11 @@ _SECRET_KEY = re.compile(
 )
 
 
+def _safe_key(key: object) -> object:
+    """A dict key with the registered user and account masked, so they never survive as keys."""
+    return _mask_identities(key) if isinstance(key, str) else key
+
+
 def redact_payload(value: Any) -> Any:
     """Redact a structured payload value by value, before it is serialized.
 
@@ -465,10 +470,13 @@ def redact_payload(value: Any) -> Any:
     result: the serialized JSON stays valid. Any non-None value under a credential key
     (``password``, ``api_key``, ``access_token``, ...), whether a string, number, list or
     dict, is replaced by ``MASK`` outright.
+    The registered user and account are masked in dict keys as well as in values.
     """
     if isinstance(value, dict):
         return {
-            k: (MASK if isinstance(k, str) and v is not None and _SECRET_KEY.fullmatch(k) else redact_payload(v))
+            _safe_key(k): (
+                MASK if isinstance(k, str) and v is not None and _SECRET_KEY.fullmatch(k) else redact_payload(v)
+            )
             for k, v in value.items()
         }
     if isinstance(value, (list, tuple)):
@@ -498,7 +506,9 @@ def redact_error_value(value: Any) -> Any:
     """``redact_payload`` with ``redact_message`` on strings, for error payload values."""
     if isinstance(value, dict):
         return {
-            k: (MASK if isinstance(k, str) and v is not None and _SECRET_KEY.fullmatch(k) else redact_error_value(v))
+            _safe_key(k): (
+                MASK if isinstance(k, str) and v is not None and _SECRET_KEY.fullmatch(k) else redact_error_value(v)
+            )
             for k, v in value.items()
         }
     if isinstance(value, (list, tuple)):

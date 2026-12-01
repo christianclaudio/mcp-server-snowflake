@@ -24,7 +24,7 @@ from fastmcp.server.middleware import MiddlewareContext
 from snowflake_mcp import connection as connection_mod
 from snowflake_mcp.config import SnowflakeConfig
 from snowflake_mcp.connection import SnowflakeClient
-from snowflake_mcp.errors import MASK, AuthenticationError, redact_message, register_identity
+from snowflake_mcp.errors import MASK, AuthenticationError, redact_error_value, redact_message, register_identity
 from snowflake_mcp.middleware import (
     ErrorHandlingMiddleware,
     ParentAuditMiddleware,
@@ -253,6 +253,64 @@ def test_credential_value_is_masked_whole_before_identities() -> None:
     register_identity(USER, ACCOUNT)
     assert redact_message(f"password={USER}-rest-of-secret") == f"password={MASK}"
     assert redact_message(f"token={ACCOUNT}.tail") == f"token={MASK}"
+
+
+def test_log_filter_redacts_exception_group_children_and_notes() -> None:
+    register_identity(USER, ACCOUNT)
+    child = ValueError(_echo(USER, ACCOUNT))
+    child.add_note(f"while connecting as {USER}")
+    group = ExceptionGroup(f"batch for {ACCOUNT}", [child, KeyError("clean")])
+    group.add_note(f"account {ACCOUNT}")
+    text = _filtered_traceback(group)
+    _assert_masked(text)
+    assert "while connecting as" in text
+    assert "clean" in text
+    # The originals are untouched.
+    assert str(child) == _echo(USER, ACCOUNT)
+    assert child.__notes__ == [f"while connecting as {USER}"]
+
+
+class _TaggedGroup(ExceptionGroup):
+    """A group subclass whose constructor takes an extra argument."""
+
+    def __new__(cls, tag: str, message: str, excs: list[Exception]) -> _TaggedGroup:
+        return super().__new__(cls, message, excs)
+
+    def __init__(self, tag: str, message: str, excs: list[Exception]) -> None:
+        super().__init__(message, excs)
+
+
+def test_log_filter_falls_back_to_a_plain_group_copy() -> None:
+    register_identity(USER, ACCOUNT)
+    group = _TaggedGroup("tag", f"batch for {USER}", [ValueError(ACCOUNT)])
+    text = _filtered_traceback(group)
+    _assert_masked(text)
+    assert "batch for" in text
+
+
+def test_log_filter_copies_a_shared_link_once() -> None:
+    register_identity(USER, ACCOUNT)
+    shared = ValueError(_echo(USER, ACCOUNT))
+    top = RuntimeError("wrapper")
+    top.__cause__ = shared
+    top.__context__ = shared
+    record = logging.LogRecord(
+        "fastmcp.server.server", logging.ERROR, __file__, 1, "failed", None, (type(top), top, None)
+    )
+    assert RedactingLogFilter().filter(record)
+    assert record.exc_info is not None
+    copy = record.exc_info[1]
+    assert copy is not None and copy is not top
+    assert copy.__cause__ is not None and copy.__cause__ is copy.__context__
+    _assert_masked(str(copy.__cause__))
+
+
+def test_identities_are_masked_in_json_keys() -> None:
+    register_identity(USER, ACCOUNT)
+    text = redact_message(json.dumps({USER: "grant", "detail": {ACCOUNT: 1}}))
+    _assert_masked(text)
+    assert json.loads(text) == {MASK: "grant", "detail": {MASK: 1}}
+    _assert_masked(json.dumps(redact_error_value({"status": "error", USER: "x"})))
 
 
 def test_log_filter_leaves_clean_records_alone() -> None:

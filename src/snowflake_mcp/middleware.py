@@ -60,30 +60,67 @@ def _redacted_exception(exc: Exception) -> Exception:
     return copy if isinstance(copy, Exception) else RuntimeError(redacted)
 
 
-def _redacted_chain(exc: BaseException, seen: frozenset[int] = frozenset()) -> BaseException:
-    """Return ``exc`` unchanged, or a copy whose message and whole chain are redacted.
+def _redacted_chain(
+    exc: BaseException,
+    seen: frozenset[int] = frozenset(),
+    memo: dict[int, BaseException] | None = None,
+) -> BaseException:
+    """Return ``exc`` unchanged, or a copy whose message, notes and whole chain are redacted.
 
-    ``__cause__`` and ``__context__`` are walked too, because a formatted traceback prints
-    every chained exception. The original is never mutated; a link back into the chain
-    (a cycle) is dropped from the copy.
+    ``__cause__``, ``__context__``, the sub-exceptions of an exception group and
+    ``__notes__`` are all covered, because a formatted traceback prints every one of them.
+    The original is never mutated. An exception reached twice (say as both cause and
+    context) is copied once and shared, and a link back into the chain (a cycle) is
+    dropped from the copy.
     """
+    if memo is None:
+        memo = {}
+    if id(exc) in memo:
+        return memo[id(exc)]
     seen = seen | {id(exc)}
-    message = str(exc)
-    redacted = redact_message(message)
-    links: list[BaseException | None] = []
-    for linked in (exc.__cause__, exc.__context__):
+
+    def walk(linked: BaseException | None) -> BaseException | None:
         if linked is None or id(linked) in seen:
-            links.append(None)
-        else:
-            links.append(_redacted_chain(linked, seen))
-    cause, context = links
-    if redacted == message and cause is exc.__cause__ and context is exc.__context__:
+            return None
+        return _redacted_chain(linked, seen, memo)
+
+    cause = walk(exc.__cause__)
+    context = walk(exc.__context__)
+    group = exc if isinstance(exc, BaseExceptionGroup) else None
+    message = group.message if group is not None else str(exc)
+    redacted = redact_message(message)
+    children: list[BaseException] = []
+    if group is not None:
+        for child in group.exceptions:
+            children.append(walk(child) or RuntimeError("cyclic exception reference removed"))
+    notes = getattr(exc, "__notes__", None)
+    safe_notes = [redact_message(str(note)) for note in notes] if isinstance(notes, list) else None
+    unchanged = (
+        redacted == message
+        and cause is exc.__cause__
+        and context is exc.__context__
+        and (group is None or all(new is old for new, old in zip(children, group.exceptions, strict=True)))
+        and safe_notes == notes
+    )
+    if unchanged:
+        memo[id(exc)] = exc
         return exc
-    copy = _with_message(exc, redacted)
+    copy: BaseException
+    if group is not None:
+        try:
+            copy = type(group)(redacted, children)
+        except Exception:
+            copy = BaseExceptionGroup(redacted, children)
+    else:
+        copy = _with_message(exc, redacted)
     copy.__cause__ = cause
     copy.__context__ = context
     copy.__suppress_context__ = exc.__suppress_context__
-    return copy.with_traceback(exc.__traceback__)
+    if safe_notes is not None:
+        copy.__notes__ = safe_notes
+    copy = copy.with_traceback(exc.__traceback__)
+    memo[id(exc)] = copy
+    return copy
 
 
 def _redact_text(text: str, *, is_error: bool) -> str:
