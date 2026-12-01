@@ -327,9 +327,10 @@ def redact_secrets(text: str, extra_secret: str | None = None) -> str:
     """Scrub sensitive credentials, tokens, and authorization headers from text.
 
     The configured Snowflake secrets (``SNOWFLAKE_PASSWORD``, ``SNOWFLAKE_TOKEN``, ...) and an
-    optional ``extra_secret`` are replaced literally first, then the registered user and account
-    (``register_identity``) as whole words in any case, then the house rules run, then the
-    Snowflake extras (``_SNOWFLAKE_PATTERNS``).
+    optional ``extra_secret`` are replaced literally first, then the house rules run, then the
+    Snowflake extras (``_SNOWFLAKE_PATTERNS``), and last the registered user and account
+    (``register_identity``) as whole words in any case. Identities go last so a credential
+    value is always masked whole by its own rule first.
     """
     if not text:
         return ""
@@ -339,13 +340,12 @@ def redact_secrets(text: str, extra_secret: str | None = None) -> str:
             text = text.replace(secret, MASK)
     if extra_secret and len(extra_secret) >= 4 and extra_secret in text:
         text = text.replace(extra_secret, MASK)
-    text = _mask_identities(text)
     sanitized = _mask_bracket_values(text)
     for pattern in SECRET_PATTERNS:
         sanitized = pattern.sub(lambda m: m.group(1) + MASK, sanitized)
     for pattern in _SNOWFLAKE_PATTERNS:
         sanitized = pattern.sub(_replace_secret, sanitized)
-    return sanitized
+    return _mask_identities(sanitized)
 
 
 def tool_error(exc: Exception) -> ToolError:

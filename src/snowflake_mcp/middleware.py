@@ -43,15 +43,47 @@ _PROTOCOL_ERRORS = (
 )
 
 
+def _with_message(exc: BaseException, message: str) -> BaseException:
+    """A same-type exception carrying ``message`` (``RuntimeError`` if the type refuses it)."""
+    try:
+        return type(exc)(message)
+    except Exception:
+        return RuntimeError(message)
+
+
 def _redacted_exception(exc: Exception) -> Exception:
     """Return ``exc`` unchanged, or a same-type copy whose message is redacted."""
     redacted = redact_message(str(exc))
     if redacted == str(exc):
         return exc
-    try:
-        return type(exc)(redacted)
-    except Exception:
-        return RuntimeError(redacted)
+    copy = _with_message(exc, redacted)
+    return copy if isinstance(copy, Exception) else RuntimeError(redacted)
+
+
+def _redacted_chain(exc: BaseException, seen: frozenset[int] = frozenset()) -> BaseException:
+    """Return ``exc`` unchanged, or a copy whose message and whole chain are redacted.
+
+    ``__cause__`` and ``__context__`` are walked too, because a formatted traceback prints
+    every chained exception. The original is never mutated; a link back into the chain
+    (a cycle) is dropped from the copy.
+    """
+    seen = seen | {id(exc)}
+    message = str(exc)
+    redacted = redact_message(message)
+    links: list[BaseException | None] = []
+    for linked in (exc.__cause__, exc.__context__):
+        if linked is None or id(linked) in seen:
+            links.append(None)
+        else:
+            links.append(_redacted_chain(linked, seen))
+    cause, context = links
+    if redacted == message and cause is exc.__cause__ and context is exc.__context__:
+        return exc
+    copy = _with_message(exc, redacted)
+    copy.__cause__ = cause
+    copy.__context__ = context
+    copy.__suppress_context__ = exc.__suppress_context__
+    return copy.with_traceback(exc.__traceback__)
 
 
 def _redact_text(text: str, *, is_error: bool) -> str:
@@ -75,8 +107,8 @@ class RedactingLogFilter(logging.Filter):
     FastMCP logs a tool's escaped exception, traceback included, inside the tool layer,
     before any middleware sees it (``Error calling tool ...``). This filter rewrites the
     message with ``redact_message`` and swaps ``exc_info`` for a redacted copy of the
-    exception (the traceback frames stay), so the user, account and secrets never reach a
-    log handler.
+    exception and every exception chained to it (the traceback frames stay), so the user,
+    account and secrets never reach a log handler.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
@@ -86,11 +118,10 @@ class RedactingLogFilter(logging.Filter):
             record.msg = safe
             record.args = None
         exc = record.exc_info[1] if record.exc_info else None
-        if isinstance(exc, Exception):
-            tb = exc.__traceback__
-            rewritten = _redacted_exception(exc)
+        if exc is not None:
+            rewritten = _redacted_chain(exc)
             if rewritten is not exc:
-                record.exc_info = (type(rewritten), rewritten, tb)
+                record.exc_info = (type(rewritten), rewritten, exc.__traceback__)
                 record.exc_text = None
         return True
 

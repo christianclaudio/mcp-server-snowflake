@@ -207,6 +207,54 @@ def test_log_filter_redacts_message_args_and_exception() -> None:
     _assert_masked(logging.Formatter().formatException(record.exc_info))
 
 
+def _filtered_traceback(exc: BaseException) -> str:
+    record = logging.LogRecord(
+        "fastmcp.server.server", logging.ERROR, __file__, 1, "failed", None, (type(exc), exc, exc.__traceback__)
+    )
+    assert RedactingLogFilter().filter(record)
+    assert record.exc_info is not None
+    return logging.Formatter().formatException(record.exc_info)
+
+
+def test_log_filter_redacts_chained_cause_and_context() -> None:
+    register_identity(USER, ACCOUNT)
+    try:
+        try:
+            raise ValueError(_echo(USER, ACCOUNT))
+        except ValueError as inner:
+            raise RuntimeError("tool failed") from inner
+    except RuntimeError as exc:
+        caused = exc
+    try:
+        try:
+            raise KeyError(USER)
+        except KeyError:
+            raise RuntimeError("lookup failed")  # noqa: B904 - the implicit context is the point
+    except RuntimeError as exc:
+        contexted = exc
+    for exc in (caused, contexted):
+        text = _filtered_traceback(exc)
+        _assert_masked(text)
+        assert "failed" in text
+    # The originals keep their own messages; only the logged copy is redacted.
+    assert str(caused.__cause__) == _echo(USER, ACCOUNT)
+
+
+def test_log_filter_survives_a_cyclic_chain() -> None:
+    register_identity(USER, ACCOUNT)
+    first = ValueError(_echo(USER, ACCOUNT))
+    second = RuntimeError("wrapper")
+    second.__cause__ = first
+    first.__context__ = second
+    _assert_masked(_filtered_traceback(second))
+
+
+def test_credential_value_is_masked_whole_before_identities() -> None:
+    register_identity(USER, ACCOUNT)
+    assert redact_message(f"password={USER}-rest-of-secret") == f"password={MASK}"
+    assert redact_message(f"token={ACCOUNT}.tail") == f"token={MASK}"
+
+
 def test_log_filter_leaves_clean_records_alone() -> None:
     clean = ValueError("nothing secret here")
     record = logging.LogRecord(
