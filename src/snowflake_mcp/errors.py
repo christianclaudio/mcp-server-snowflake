@@ -83,6 +83,47 @@ _KEY_CLOSE = r"(?:\\?[\"'])?"
 # The fixed mask: the same string whatever the secret's length (template #67).
 MASK = "[REDACTED]"
 
+# The active Snowflake user and account identifier, registered by ``SnowflakeClient`` before
+# each connect (``register_identity``). Every message ``redact_secrets`` scrubs has them
+# masked as whole words, case-insensitive, so connector errors and logs never name them.
+_IDENTITY_MIN_LEN = 3
+_identities: set[str] = set()
+_identity_pattern: re.Pattern[str] | None = None
+
+
+def register_identity(user: str | None, account: str | None) -> None:
+    """Mask ``user`` and ``account`` (and the account's locator before any ``.``) from now on.
+
+    Values from earlier connections stay registered, so a switch never unmasks the previous
+    user. Values shorter than ``_IDENTITY_MIN_LEN`` are skipped.
+    """
+    global _identity_pattern
+    candidates = [user or "", account or "", (account or "").split(".", 1)[0]]
+    added = False
+    for value in candidates:
+        value = value.strip()
+        if len(value) >= _IDENTITY_MIN_LEN and value.lower() not in _identities:
+            _identities.add(value.lower())
+            added = True
+    if added:
+        alternatives = "|".join(re.escape(value) for value in sorted(_identities, key=len, reverse=True))
+        _identity_pattern = re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)", re.IGNORECASE)
+
+
+def clear_identities() -> None:
+    """Forget every registered identity (tests start from a clean slate)."""
+    global _identity_pattern
+    _identities.clear()
+    _identity_pattern = None
+
+
+def _mask_identities(text: str) -> str:
+    """Replace each registered user or account identifier in ``text`` with ``MASK``."""
+    if _identity_pattern is None:
+        return text
+    return _identity_pattern.sub(MASK, text)
+
+
 # The value of an escaped quote one level down (``\"...\"`` inside a serialized string).
 _ESCAPED_VALUE = r"(?:\\\\\\\"|\\\\\\\\|\\\\[^\\\"]|[^\\\"])*"
 
@@ -287,7 +328,9 @@ def redact_secrets(text: str, extra_secret: str | None = None) -> str:
 
     The configured Snowflake secrets (``SNOWFLAKE_PASSWORD``, ``SNOWFLAKE_TOKEN``, ...) and an
     optional ``extra_secret`` are replaced literally first, then the house rules run, then the
-    Snowflake extras (``_SNOWFLAKE_PATTERNS``).
+    Snowflake extras (``_SNOWFLAKE_PATTERNS``), and last the registered user and account
+    (``register_identity``) as whole words in any case. Identities go last so a credential
+    value is always masked whole by its own rule first.
     """
     if not text:
         return ""
@@ -302,7 +345,7 @@ def redact_secrets(text: str, extra_secret: str | None = None) -> str:
         sanitized = pattern.sub(lambda m: m.group(1) + MASK, sanitized)
     for pattern in _SNOWFLAKE_PATTERNS:
         sanitized = pattern.sub(_replace_secret, sanitized)
-    return sanitized
+    return _mask_identities(sanitized)
 
 
 def tool_error(exc: Exception) -> ToolError:
@@ -414,6 +457,11 @@ _SECRET_KEY = re.compile(
 )
 
 
+def _safe_key(key: object) -> object:
+    """A dict key with the registered user and account masked, so they never survive as keys."""
+    return _mask_identities(key) if isinstance(key, str) else key
+
+
 def redact_payload(value: Any) -> Any:
     """Redact a structured payload value by value, before it is serialized.
 
@@ -422,10 +470,13 @@ def redact_payload(value: Any) -> Any:
     result: the serialized JSON stays valid. Any non-None value under a credential key
     (``password``, ``api_key``, ``access_token``, ...), whether a string, number, list or
     dict, is replaced by ``MASK`` outright.
+    The registered user and account are masked in dict keys as well as in values.
     """
     if isinstance(value, dict):
         return {
-            k: (MASK if isinstance(k, str) and v is not None and _SECRET_KEY.fullmatch(k) else redact_payload(v))
+            _safe_key(k): (
+                MASK if isinstance(k, str) and v is not None and _SECRET_KEY.fullmatch(k) else redact_payload(v)
+            )
             for k, v in value.items()
         }
     if isinstance(value, (list, tuple)):
@@ -455,7 +506,9 @@ def redact_error_value(value: Any) -> Any:
     """``redact_payload`` with ``redact_message`` on strings, for error payload values."""
     if isinstance(value, dict):
         return {
-            k: (MASK if isinstance(k, str) and v is not None and _SECRET_KEY.fullmatch(k) else redact_error_value(v))
+            _safe_key(k): (
+                MASK if isinstance(k, str) and v is not None and _SECRET_KEY.fullmatch(k) else redact_error_value(v)
+            )
             for k, v in value.items()
         }
     if isinstance(value, (list, tuple)):

@@ -493,7 +493,7 @@ async def test_tool_error_path_redacts_token_forms() -> None:
     payload = json.loads(text)
     assert payload["status"] == "error"
     assert payload["error"] == (
-        "OAuth refresh failed for https://acc.snowflakecomputing.com/oauth?token=[REDACTED] "
+        "OAuth refresh failed for https://[REDACTED].snowflakecomputing.com/oauth?token=[REDACTED] "
         '{"access_token": "[REDACTED]", "refresh_token": "[REDACTED]", "token": "[REDACTED]"} '
         "{'api_token': '[REDACTED]'} cb=x%3Fsession_token%3D[REDACTED]%26y%3D1"
     )

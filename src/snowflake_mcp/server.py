@@ -21,6 +21,7 @@ from snowflake_mcp.middleware import (
     ErrorHandlingMiddleware,
     ParentAuditMiddleware,
     ReadOnlyGateMiddleware,
+    install_log_redaction,
     record_mutating_tools,
 )
 from snowflake_mcp.profiles import (
@@ -447,6 +448,7 @@ def create_server(
     # Audit re-raises the same exception. The read-only gate runs before handlers.
     # The inner layer redacts tool-result payloads and still re-raises protocol errors.
     mcp.add_middleware(ParentAuditMiddleware())
+    install_log_redaction()
     read_only_gate = ReadOnlyGateMiddleware(snow_client.config, lambda: snow_client.config)
     mcp.add_middleware(read_only_gate)
     mcp.add_middleware(ErrorHandlingMiddleware())

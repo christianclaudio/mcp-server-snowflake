@@ -43,15 +43,84 @@ _PROTOCOL_ERRORS = (
 )
 
 
+def _with_message(exc: BaseException, message: str) -> BaseException:
+    """A same-type exception carrying ``message`` (``RuntimeError`` if the type refuses it)."""
+    try:
+        return type(exc)(message)
+    except Exception:
+        return RuntimeError(message)
+
+
 def _redacted_exception(exc: Exception) -> Exception:
     """Return ``exc`` unchanged, or a same-type copy whose message is redacted."""
     redacted = redact_message(str(exc))
     if redacted == str(exc):
         return exc
-    try:
-        return type(exc)(redacted)
-    except Exception:
-        return RuntimeError(redacted)
+    copy = _with_message(exc, redacted)
+    return copy if isinstance(copy, Exception) else RuntimeError(redacted)
+
+
+def _redacted_chain(
+    exc: BaseException,
+    seen: frozenset[int] = frozenset(),
+    memo: dict[int, BaseException] | None = None,
+) -> BaseException:
+    """Return ``exc`` unchanged, or a copy whose message, notes and whole chain are redacted.
+
+    ``__cause__``, ``__context__``, the sub-exceptions of an exception group and
+    ``__notes__`` are all covered, because a formatted traceback prints every one of them.
+    The original is never mutated. An exception reached twice (say as both cause and
+    context) is copied once and shared, and a link back into the chain (a cycle) is
+    dropped from the copy.
+    """
+    if memo is None:
+        memo = {}
+    if id(exc) in memo:
+        return memo[id(exc)]
+    seen = seen | {id(exc)}
+
+    def walk(linked: BaseException | None) -> BaseException | None:
+        if linked is None or id(linked) in seen:
+            return None
+        return _redacted_chain(linked, seen, memo)
+
+    cause = walk(exc.__cause__)
+    context = walk(exc.__context__)
+    group = exc if isinstance(exc, BaseExceptionGroup) else None
+    message = group.message if group is not None else str(exc)
+    redacted = redact_message(message)
+    children: list[BaseException] = []
+    if group is not None:
+        for child in group.exceptions:
+            children.append(walk(child) or RuntimeError("cyclic exception reference removed"))
+    notes = getattr(exc, "__notes__", None)
+    safe_notes = [redact_message(str(note)) for note in notes] if isinstance(notes, list) else None
+    unchanged = (
+        redacted == message
+        and cause is exc.__cause__
+        and context is exc.__context__
+        and (group is None or all(new is old for new, old in zip(children, group.exceptions, strict=True)))
+        and safe_notes == notes
+    )
+    if unchanged:
+        memo[id(exc)] = exc
+        return exc
+    copy: BaseException
+    if group is not None:
+        try:
+            copy = type(group)(redacted, children)
+        except Exception:
+            copy = BaseExceptionGroup(redacted, children)
+    else:
+        copy = _with_message(exc, redacted)
+    copy.__cause__ = cause
+    copy.__context__ = context
+    copy.__suppress_context__ = exc.__suppress_context__
+    if safe_notes is not None:
+        copy.__notes__ = safe_notes
+    copy = copy.with_traceback(exc.__traceback__)
+    memo[id(exc)] = copy
+    return copy
 
 
 def _redact_text(text: str, *, is_error: bool) -> str:
@@ -67,6 +136,41 @@ def _redact_text(text: str, *, is_error: bool) -> str:
     if is_error:
         return redact_message(text)
     return text
+
+
+class RedactingLogFilter(logging.Filter):
+    """Redact a record's message and exception before any handler formats it.
+
+    FastMCP logs a tool's escaped exception, traceback included, inside the tool layer,
+    before any middleware sees it (``Error calling tool ...``). This filter rewrites the
+    message with ``redact_message`` and swaps ``exc_info`` for a redacted copy of the
+    exception and every exception chained to it (the traceback frames stay), so the user,
+    account and secrets never reach a log handler.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        safe = redact_message(message)
+        if safe != message:
+            record.msg = safe
+            record.args = None
+        exc = record.exc_info[1] if record.exc_info else None
+        if exc is not None:
+            rewritten = _redacted_chain(exc)
+            if rewritten is not exc:
+                record.exc_info = (type(rewritten), rewritten, exc.__traceback__)
+                record.exc_text = None
+        return True
+
+
+_FASTMCP_TOOL_LOGGER = "fastmcp.server.server"
+
+
+def install_log_redaction() -> None:
+    """Attach ``RedactingLogFilter`` to FastMCP's tool-call logger once."""
+    target = logging.getLogger(_FASTMCP_TOOL_LOGGER)
+    if not any(isinstance(existing, RedactingLogFilter) for existing in target.filters):
+        target.addFilter(RedactingLogFilter())
 
 
 def redact_tool_result(result: Any) -> Any:

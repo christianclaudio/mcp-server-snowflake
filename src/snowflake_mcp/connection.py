@@ -25,6 +25,7 @@ from snowflake_mcp.errors import (
     ResourceNotFoundError,
     SafetyViolationError,
     map_connector_error,
+    register_identity,
     status_error,
 )
 
@@ -726,6 +727,7 @@ class SnowflakeClient:
 
     def __init__(self, config: SnowflakeConfig | None = None) -> None:
         self.config = config or SnowflakeConfig.from_env_or_config()
+        register_identity(self.config.user, self.config.account)
         self._conn: SnowflakeConnection | None = None
         self._root: Root | None = None
 
@@ -808,9 +810,24 @@ class SnowflakeClient:
             conn_params["host"] = self.config.host
             conn_params["port"] = self.config.port
 
-        self._conn = snowflake.connector.connect(**conn_params)
+        self._conn = self._connect(conn_params)
         self._pin_secondary_roles_none(self._conn)
         return self._conn
+
+    def _connect(self, conn_params: dict[str, Any]) -> SnowflakeConnection:
+        """Open the connector session; a failure comes back masked as ``AuthenticationError``.
+
+        A switch can bring a new user and account, so both are registered for masking before
+        the connector can name them. The failure is raised ``from None`` after the ``except``
+        block, so the connector's original text (user, account, host) is not on the chain.
+        """
+        register_identity(self.config.user, self.config.account)
+        failure: AuthenticationError
+        try:
+            return snowflake.connector.connect(**conn_params)
+        except Exception as exc:
+            failure = AuthenticationError(f"Snowflake connection failed: {exc}")
+        raise failure from None
 
     def _pin_secondary_roles_none(self, conn: SnowflakeConnection) -> None:
         """Drop inherited secondary roles before any tool SQL while read-only.
