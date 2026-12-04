@@ -24,6 +24,7 @@ from snowflake_mcp.errors import (
     AuthenticationError,
     ResourceNotFoundError,
     SafetyViolationError,
+    SnowflakeMCPError,
     map_connector_error,
     register_identity,
     status_error,
@@ -815,18 +816,27 @@ class SnowflakeClient:
         return self._conn
 
     def _connect(self, conn_params: dict[str, Any]) -> SnowflakeConnection:
-        """Open the connector session; a failure comes back masked as ``AuthenticationError``.
+        """Open the connector session; a failure keeps its real class where it has one.
+
+        ``map_connector_error`` decides the class. A failure it maps (an authentication or
+        token error, a throttle) is raised as that local class with a ``Snowflake connection
+        failed:`` prefix, ``from None`` after the ``except`` block, so the connector's
+        original text (user, account, host) is not on the chain. Any other failure, such as a
+        network error or a timeout, is re-raised as it came, not reported as an
+        authentication failure; the middleware redacts its message at the tool boundary.
 
         A switch can bring a new user and account, so both are registered for masking before
-        the connector can name them. The failure is raised ``from None`` after the ``except``
-        block, so the connector's original text (user, account, host) is not on the chain.
+        the connector can name them.
         """
         register_identity(self.config.user, self.config.account)
-        failure: AuthenticationError
+        failure: SnowflakeMCPError
         try:
             return snowflake.connector.connect(**conn_params)
         except Exception as exc:
-            failure = AuthenticationError(f"Snowflake connection failed: {exc}")
+            mapped = map_connector_error(exc)
+            if mapped is None:
+                raise
+            failure = type(mapped)(f"Snowflake connection failed: {mapped.message}")
         raise failure from None
 
     def _pin_secondary_roles_none(self, conn: SnowflakeConnection) -> None:

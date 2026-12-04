@@ -1,7 +1,7 @@
 # uv for the Dockerfile builder, which only runs `uv export` to turn uv.lock into a requirements
 # file with hashes. Installed with --require-hashes, so the install does not depend on TLS trust.
 # Hashes are digests.sha256 from PyPI's JSON API (https://pypi.org/pypi/uv/<version>/json) for
-# the Linux wheels pip picks on the python:3.12-slim base: manylinux_2_17 x86_64, and
+# the Linux wheels pip picks on the python:3.15-slim base: manylinux_2_17 x86_64, and
 # manylinux_2_28 and manylinux_2_17 aarch64. Keep the version within pyproject.toml's
 # [tool.uv] required-version, and bump the pin and hashes together; Dependabot also bumps this file.
 uv==0.13.10 \

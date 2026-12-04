@@ -623,10 +623,12 @@ def map_connector_error(exc: BaseException) -> SnowflakeMCPError | None:
     if isinstance(exc, TooManyRequests):
         return RateLimitError(text)
     if isinstance(exc, ProgrammingError):
-        lowered = text.lower()
-        if "does not exist" in lowered or "not found" in lowered or "404" in text:
-            return ResourceNotFoundError(text)
+        # The errno is checked before the message text, which can carry a user or object
+        # name such as "user404" that would otherwise read as a missing object.
         errno = getattr(exc, "errno", None)
         if isinstance(errno, int) and errno in _AUTH_ERRNOS:
             return AuthenticationError(text)
+        lowered = text.lower()
+        if "does not exist" in lowered or "not found" in lowered or "404" in text:
+            return ResourceNotFoundError(text)
     return None
