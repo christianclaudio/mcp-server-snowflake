@@ -50,13 +50,13 @@ def test_base_python_reads_the_dockerfile() -> None:
 
 
 # The digest pinned on both FROM lines. glibc comes from the trixie suffix, not this digest.
-_PINNED_DIGEST = "sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b"
+_PINNED_DIGEST = "sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928"
 
 
 def test_image_glibc_is_pinned_to_the_dockerfile_base() -> None:
     dockerfile = (gen_build_backend.ROOT / "Dockerfile").read_text(encoding="utf-8")
-    assert dockerfile.count(f"FROM python:3.12-slim-trixie@{_PINNED_DIGEST}") == 2
-    assert gen_build_backend.base_python(dockerfile) == "3.12"
+    assert dockerfile.count(f"FROM python:3.15-slim-trixie@{_PINNED_DIGEST}") == 2
+    assert gen_build_backend.base_python(dockerfile) == "3.15"
     assert gen_build_backend.image_glibc(dockerfile) == (2, 41)
 
 
