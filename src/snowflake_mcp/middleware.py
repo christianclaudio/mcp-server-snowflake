@@ -272,12 +272,19 @@ class ParentAuditMiddleware(Middleware):
 class ReadOnlyGateMiddleware(Middleware):
     """Block mutating tools/call requests while read-only mode is on.
 
+    The catalog is fixed from the startup config, so this gate is what enforces a
+    read-only connection that becomes active later. A refused call names only the
+    cause and the tool, never a connection name, account, user, role or warehouse.
+
     ``conceal`` records tools the active profile removed. Those names stay in
     ``MUTATING_TOOLS`` but must surface as unknown tools, not as a read-only denial.
 
-    ``config`` is the startup config, so a startup restriction stays in force.
-    ``active_config`` returns the config of the active connection, so a switch to a
-    read-only profile also turns the gate on.
+    ``config`` is the startup config. Startup read-only (``--readonly``, the
+    ``readonly`` profile, ``SNOWFLAKE_MCP_READONLY`` or ``read_only`` in the startup
+    connection) always wins and is checked first. ``active_config`` returns the config
+    of the active connection, so a ``governance_use_connection`` switch to a
+    ``read_only`` connection also refuses writes at call time. That switch never
+    changes ``tools/list``.
     """
 
     def __init__(
@@ -293,14 +300,34 @@ class ReadOnlyGateMiddleware(Middleware):
         """Remember a tool this profile removed from the catalog."""
         self._concealed.add(name)
 
+    def _startup_read_only(self) -> bool:
+        return read_only_enabled(self._config)
+
+    def _active_read_only(self) -> bool:
+        return self._active_config is not None and read_only_enabled(self._active_config())
+
     def enabled(self) -> bool:
         """True while the startup config or the active connection is read-only."""
-        if read_only_enabled(self._config):
-            return True
-        return self._active_config is not None and read_only_enabled(self._active_config())
+        return self._startup_read_only() or self._active_read_only()
 
     def _read_only_enabled(self) -> bool:
         return self.enabled()
+
+    def _denial(self, tool_name: str) -> str:
+        """Build the refusal text from the cause and the tool name alone."""
+        if self._startup_read_only():
+            return (
+                "Denied in read-only mode (startup read-only: --readonly, --profile readonly, "
+                f"SNOWFLAKE_MCP_READONLY=1 or read_only in the startup connection); tool '{tool_name}' blocked."
+            )
+        message = (
+            f"Denied in read-only mode (the active connection's profile is read_only); tool '{tool_name}' blocked."
+        )
+        if bare_tool_name(tool_name) == "use_connection":
+            message += (
+                " Switching is blocked while a read-only connection is active; restart the server to change connection."
+            )
+        return message
 
     async def on_message(
         self,
@@ -311,9 +338,7 @@ class ReadOnlyGateMiddleware(Middleware):
             message = getattr(context, "message", None)
             tool_name = getattr(message, "name", None) if message is not None else None
             if isinstance(tool_name, str) and tool_name in MUTATING_TOOLS and tool_name not in self._concealed:
-                raise SafetyViolationError(
-                    f"Denied in read-only mode (SNOWFLAKE_MCP_READONLY=1); tool '{tool_name}' blocked."
-                )
+                raise SafetyViolationError(self._denial(tool_name))
         return await call_next(context)
 
 

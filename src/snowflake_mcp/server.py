@@ -16,7 +16,7 @@ from mcp.types import CallToolResult, ToolAnnotations
 from snowflake_mcp import __version__
 from snowflake_mcp.auth import SharedTokenVerifier, read_auth_token
 from snowflake_mcp.config import SnowflakeConfig
-from snowflake_mcp.connection import IDENT_RULE, SnowflakeClient
+from snowflake_mcp.connection import IDENT_RULE, SnowflakeClient, read_only_enabled
 from snowflake_mcp.middleware import (
     ErrorHandlingMiddleware,
     ParentAuditMiddleware,
@@ -466,19 +466,21 @@ def create_server(
     mcp._tool_manager = tool_mgr  # type: ignore[attr-defined]
     record_mutating_tools(tool_mgr._tools, DOMAIN_NAMES)
 
-    # Every read-only path lists only read-only tools: the readonly profile,
-    # --readonly, SNOWFLAKE_MCP_READONLY=1, and read_only in connections.toml,
-    # including a governance_use_connection switch to a read_only profile.
+    # The catalog is fixed for the life of the process and reflects startup read-only
+    # only: the readonly profile, --readonly, SNOWFLAKE_MCP_READONLY=1, or read_only
+    # in the startup connection. tools/list must not change after another request
+    # (MCP 2026-07-28), so a later governance_use_connection switch to a read_only
+    # connection keeps the list and the gate refuses mutating calls at call time.
     # The profile also conceals mutating tools, so a call reports an unknown tool.
     # The flag paths keep them registered, so the gate refuses a call by name.
+    startup_read_only = read_only_enabled(snow_client.config)
     if active.readonly:
         for name, component in list(tool_mgr._tools.items()):
             annotations = getattr(component, "annotations", None)
             if not (annotations and annotations.read_only_hint):
                 read_only_gate.conceal(name)
+    if startup_read_only:
         mcp.add_transform(ReadOnlyToolFilter())
-    else:
-        mcp.add_transform(ReadOnlyToolFilter(when=read_only_gate.enabled))
 
     # Tool search stays on every profile. Some hosts only surface search tools,
     # so a domain or readonly catalog still needs the search transform.

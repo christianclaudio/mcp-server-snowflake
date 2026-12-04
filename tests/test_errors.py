@@ -235,7 +235,7 @@ async def test_read_only_gate_blocks_writes_and_allows_reads() -> None:
         await srv.call_tool("queries_execute_dml", {"statement": "DELETE FROM t", "confirm": True})
     payload = json.loads(str(refused.value))
     assert payload["status"] == "error"
-    assert "SNOWFLAKE_MCP_READONLY=1" in payload["error"]
+    assert "startup read-only" in payload["error"]
     assert "queries_execute_dml" in payload["error"]
     client.execute_query.assert_not_called()  # type: ignore[attr-defined]
 
@@ -256,7 +256,7 @@ async def test_read_only_gate_middleware_does_not_call_handler() -> None:
     gate = ReadOnlyGateMiddleware(SnowflakeConfig(account="acc", user="usr", read_only=True))
     context = MiddlewareContext(message=SimpleNamespace(name="execute_dml"), method="tools/call")
     call_next = AsyncMock()
-    with pytest.raises(SafetyViolationError, match="SNOWFLAKE_MCP_READONLY=1"):
+    with pytest.raises(SafetyViolationError, match="startup read-only"):
         await gate.on_message(context, call_next)
     call_next.assert_not_called()
 

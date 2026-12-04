@@ -1,19 +1,23 @@
-"""Every read-only path lists only read-only tools and still refuses a hidden call."""
+"""Startup read-only lists only read-only tools; a later connection switch keeps the list and refuses writes."""
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastmcp import FastMCP
 from fastmcp.exceptions import NotFoundError, ToolError
+from fastmcp.server.middleware import MiddlewareContext
 from scripts import check_tool_contract
 
 from snowflake_mcp.cli import main
 from snowflake_mcp.config import SnowflakeConfig
 from snowflake_mcp.connection import SnowflakeClient
+from snowflake_mcp.errors import SafetyViolationError
+from snowflake_mcp.middleware import ReadOnlyGateMiddleware
 from snowflake_mcp.server import create_server
 
 
@@ -130,33 +134,177 @@ async def test_cli_readonly_flag_lists_only_read_only_tools() -> None:
     assert await _listed(built[0]) == _annotated_read_only(built[0])
 
 
-async def test_switch_to_read_only_connection_filters_catalog_and_gate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """governance_use_connection to a read_only profile hides and refuses mutating tools."""
-    toml_file = _connections_file(
-        tmp_path,
-        '[writable]\naccount = "acc"\nuser = "usr"\n\n[locked]\naccount = "acc"\nuser = "usr"\nread_only = true\n',
-    )
-    monkeypatch.setenv("SNOWFLAKE_CONNECTIONS_FILE", str(toml_file))
+_SWITCH_TOML = (
+    '[writable]\naccount = "acc"\nuser = "usr"\n\n'
+    '[zz_conn_ro]\naccount = "acct_zz_locked"\nuser = "user_zz_locked"\nrole = "ROLE_ZZ_LOCKED"\n'
+    'warehouse = "WH_ZZ_LOCKED"\nread_only = true\n'
+)
+_LOCKED_VALUES = ("zz_conn_ro", "acct_zz_locked", "user_zz_locked", "ROLE_ZZ_LOCKED", "WH_ZZ_LOCKED")
+_DML = {"statement": "DELETE FROM t", "confirm": True}
+
+
+def _switchable_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SnowflakeClient:
+    """A writable client whose connections.toml also holds a read_only ``zz_conn_ro`` profile."""
+    monkeypatch.setenv("SNOWFLAKE_CONNECTIONS_FILE", str(_connections_file(tmp_path, _SWITCH_TOML)))
     monkeypatch.setattr(SnowflakeClient, "get_connection", lambda self: None)
     client = SnowflakeClient(config=SnowflakeConfig.from_env_or_config(connection_name="writable"))
     client.execute_query = MagicMock(return_value={"data": [], "columns": []})  # type: ignore[method-assign]
     assert client.config.read_only is False
-    srv = create_server(client=client)
-    assert await _listed(srv) == set(_registered(srv))
+    return client
 
-    await srv.call_tool("governance_use_connection", {"connection_name": "locked"})
-    assert client.config.connection_name == "locked"
+
+async def _ordered(srv: FastMCP) -> list[str]:
+    return [tool.name for tool in await srv.list_tools()]
+
+
+async def test_switch_to_read_only_connection_keeps_catalog_and_refuses_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """tools/list stays the same after a switch to a read_only profile; the gate refuses writes at call time."""
+    client = _switchable_client(tmp_path, monkeypatch)
+    srv = create_server(client=client)
+    before = await _ordered(srv)
+    assert set(before) == set(_registered(srv))
+
+    await srv.call_tool("governance_use_connection", {"connection_name": "zz_conn_ro"})
+    assert client.config.connection_name == "zz_conn_ro"
     assert client.config.read_only is True
 
-    assert await _listed(srv) == _annotated_read_only(srv)
+    assert await _ordered(srv) == before
+    client.execute_query.reset_mock()  # type: ignore[attr-defined]
     with pytest.raises(ToolError, match="tool 'queries_execute_dml' blocked"):
-        await srv.call_tool("queries_execute_dml", {"statement": "DELETE FROM t", "confirm": True})
+        await srv.call_tool("queries_execute_dml", _DML)
     client.execute_query.assert_not_called()  # type: ignore[attr-defined]
     with pytest.raises(ToolError, match="tool 'governance_use_connection' blocked"):
         await srv.call_tool("governance_use_connection", {"connection_name": "writable"})
-    assert client.config.connection_name == "locked"
+    assert client.config.connection_name == "zz_conn_ro"
+
+    allowed = await srv.call_tool("queries_query", {"query": "SELECT 1"})
+    assert allowed.is_error is False
+    client.execute_query.assert_called()  # type: ignore[attr-defined]
+
+
+async def test_switched_denial_names_only_cause_and_tool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refusal after a switch carries the cause and tool name, never the connection's identity."""
+    client = _switchable_client(tmp_path, monkeypatch)
+    srv = create_server(client=client)
+    await srv.call_tool("governance_use_connection", {"connection_name": "zz_conn_ro"})
+
+    with pytest.raises(ToolError) as refused:
+        await srv.call_tool("queries_execute_dml", _DML)
+    text = str(refused.value)
+    assert "Denied in read-only mode" in text
+    assert "the active connection's profile is read_only" in text
+    assert "startup read-only" not in text
+    assert "restart" not in text
+    assert "tool 'queries_execute_dml' blocked" in text
+    for value in _LOCKED_VALUES:
+        assert value not in text
+
+    with pytest.raises(ToolError) as switch:
+        await srv.call_tool("governance_use_connection", {"connection_name": "writable"})
+    switch_text = str(switch.value)
+    assert "the active connection's profile is read_only" in switch_text
+    assert "tool 'governance_use_connection' blocked" in switch_text
+    assert "Switching is blocked while a read-only connection is active" in switch_text
+    assert "restart" in switch_text
+    for value in _LOCKED_VALUES:
+        assert value not in switch_text
+
+
+async def test_startup_read_only_wins_over_active_read_only() -> None:
+    """The startup cause is named even when the active connection is also read_only."""
+    client = _client(read_only=True)
+    srv = create_server(client=client)
+    before = await _ordered(srv)
+    client.config = SnowflakeConfig(
+        account="acct_zz_locked", user="user_zz_locked", connection_name="zz_conn_ro", read_only=True
+    )
+    with pytest.raises(ToolError) as refused:
+        await srv.call_tool("queries_execute_dml", _DML)
+    text = str(refused.value)
+    assert "startup read-only" in text
+    assert "SNOWFLAKE_MCP_READONLY=1" in text
+    assert "active connection" not in text
+    assert "tool 'queries_execute_dml' blocked" in text
+    for value in _LOCKED_VALUES:
+        assert value not in text
+    assert await _ordered(srv) == before
+    client.execute_query.assert_not_called()  # type: ignore[attr-defined]
+
+
+async def test_startup_read_only_stays_sticky_after_a_writable_config_swap() -> None:
+    """A writable config swapped in later does not lift startup read-only: list filtered, writes refused."""
+    client = _client(read_only=True)
+    srv = create_server(client=client)
+    before = await _ordered(srv)
+    assert set(before) == _annotated_read_only(srv)
+    client.config = SnowflakeConfig(account="acc", user="usr", connection_name="writable")
+    assert client.config.read_only is False
+
+    assert await _ordered(srv) == before
+    with pytest.raises(ToolError, match="startup read-only"):
+        await srv.call_tool("queries_execute_dml", _DML)
+    client.execute_query.assert_not_called()  # type: ignore[attr-defined]
+
+
+async def test_gate_message_per_cause_and_both() -> None:
+    """The gate names the startup cause, the active-connection cause, or the startup cause when both apply."""
+    create_server(client=_client())
+    startup = SnowflakeConfig(account="acc", user="usr", read_only=True)
+    writable = SnowflakeConfig(account="acc", user="usr")
+    context = MiddlewareContext(message=SimpleNamespace(name="queries_execute_dml"), method="tools/call")
+    call_next = AsyncMock(return_value="ok")
+
+    for config, active, cause in (
+        (startup, writable, "startup read-only"),
+        (writable, startup, "the active connection's profile is read_only"),
+        (startup, startup, "startup read-only"),
+    ):
+        gate = ReadOnlyGateMiddleware(config, lambda active=active: active)
+        with pytest.raises(SafetyViolationError) as refused:
+            await gate.on_message(context, call_next)
+        text = str(refused.value)
+        assert "Denied in read-only mode (" in text
+        assert cause in text
+        assert "tool 'queries_execute_dml' blocked." in text
+    call_next.assert_not_called()
+
+    open_gate = ReadOnlyGateMiddleware(writable, lambda: writable)
+    assert await open_gate.on_message(context, call_next) == "ok"
+
+
+async def test_switch_to_read_only_with_tool_search_refuses_proxied_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The call_tool proxy of tool search runs middleware, so a switched read_only profile refuses its writes."""
+    client = _switchable_client(tmp_path, monkeypatch)
+    srv = create_server(client=client, enable_tool_search=True)
+    before = await _ordered(srv)
+    assert set(before) == {"search_tools", "call_tool"}
+
+    switch = {"name": "governance_use_connection", "arguments": {"connection_name": "zz_conn_ro"}}
+    await srv.call_tool("call_tool", switch)
+    assert client.config.read_only is True
+    assert await _ordered(srv) == before
+
+    with pytest.raises(ToolError, match="tool 'queries_execute_dml' blocked"):
+        await srv.call_tool("call_tool", {"name": "queries_execute_dml", "arguments": _DML})
+    client.execute_query.assert_not_called()  # type: ignore[attr-defined]
+
+    allowed = await srv.call_tool("call_tool", {"name": "queries_query", "arguments": {"query": "SELECT 1"}})
+    assert allowed.is_error is False
+    client.execute_query.assert_called()  # type: ignore[attr-defined]
+
+
+async def test_concealed_name_stays_unknown_after_a_read_only_switch() -> None:
+    """Under profile=readonly a concealed tool is unknown, not a read-only denial, whatever config is active."""
+    client = _client()
+    srv = create_server(client=client, profile="readonly")
+    client.config = SnowflakeConfig(account="acc", user="usr", connection_name="zz_conn_ro", read_only=True)
+    with pytest.raises(NotFoundError, match="Unknown tool"):
+        await srv.call_tool("queries_execute_dml", _DML)
+    client.execute_query.assert_not_called()  # type: ignore[attr-defined]
 
 
 async def test_flag_off_lists_every_tool() -> None:
