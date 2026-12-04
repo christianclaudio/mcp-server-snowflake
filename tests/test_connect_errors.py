@@ -52,8 +52,9 @@ def connect_fails(monkeypatch: pytest.MonkeyPatch) -> Connect:
         RefreshTokenError(),
         ProgrammingError("Incorrect username or password was specified.", errno=390100, send_telemetry=False),
         ProgrammingError("Failed to connect to DB.", errno=250001, send_telemetry=False),
+        ProgrammingError("User 'user404' does not exist or the password is wrong.", errno=390100, send_telemetry=False),
     ],
-    ids=["forbidden", "token-expired", "refresh-token", "bad-password", "failed-login"],
+    ids=["forbidden", "token-expired", "refresh-token", "bad-password", "failed-login", "auth-errno-wins"],
 )
 def test_auth_failure_is_an_authentication_error(connect_fails: Connect, error: Exception) -> None:
     client = connect_fails(error)
