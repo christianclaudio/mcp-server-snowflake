@@ -20,6 +20,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastmcp import Client
 from fastmcp.server.middleware import MiddlewareContext
+from snowflake.connector.errors import ProgrammingError
 
 from snowflake_mcp import connection as connection_mod
 from snowflake_mcp.config import SnowflakeConfig
@@ -100,7 +101,7 @@ def test_toml_user_is_masked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_connect_failure_is_masked_and_drops_the_chain(monkeypatch: pytest.MonkeyPatch) -> None:
-    failing = MagicMock(side_effect=RuntimeError(_echo(USER, ACCOUNT)))
+    failing = MagicMock(side_effect=ProgrammingError(_echo(USER, ACCOUNT), errno=250001, send_telemetry=False))
     monkeypatch.setattr(connection_mod.snowflake.connector, "connect", failing)
     client = SnowflakeClient(config=SnowflakeConfig(account=ACCOUNT, user=USER, password="pw-value-1"))
     with pytest.raises(AuthenticationError) as caught:
@@ -108,7 +109,7 @@ def test_connect_failure_is_masked_and_drops_the_chain(monkeypatch: pytest.Monke
     assert caught.value.__cause__ is None
     assert caught.value.__suppress_context__
     _assert_masked(str(caught.value))
-    assert str(caught.value).startswith("Snowflake connection failed: 250001 (08001)")
+    assert str(caught.value).startswith("Snowflake connection failed: 250001")
 
 
 @pytest.mark.asyncio
