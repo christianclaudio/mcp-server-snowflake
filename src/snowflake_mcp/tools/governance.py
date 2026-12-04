@@ -60,7 +60,6 @@ async def _notify_tools_changed(mcp: FastMCP, ctx: Context) -> None:
         logger.warning("Could not send the tools list_changed notification.")
 
 
-
 def register_governance_tools(mcp: FastMCP, client: SnowflakeClient) -> None:
     """Register governance and RBAC tools."""
     register_governance_gap_tools(mcp, client)
