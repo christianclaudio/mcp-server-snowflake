@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
-from fastmcp import FastMCP
+from fastmcp import Context, FastMCP
+from mcp.types import ToolListChangedNotification
+from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from snowflake_mcp.config import SnowflakeConfig
 from snowflake_mcp.connection import (
@@ -18,12 +21,44 @@ from snowflake_mcp.connection import (
     ident_error,
     quote_ident,
     quote_literal,
+    read_only_enabled,
     show_like_name,
     show_not_found,
     with_quoted_names,
 )
 from snowflake_mcp.errors import SafetyViolationError, status_error
 from snowflake_mcp.tools.governance_gap import register_governance_gap_tools
+
+logger = logging.getLogger("snowflake_mcp")
+
+
+def _tool_list_state(config: SnowflakeConfig) -> tuple[str | None, bool]:
+    """What a client can see of a connection: its profile name and its read-only state.
+
+    ``tools/list`` depends on the read-only state alone (``ReadOnlyToolFilter``), so a switch
+    between two writable profiles leaves the list as it was. The profile name stays in the
+    state so that any change of active profile is announced.
+    """
+    return config.connection_name, read_only_enabled(config)
+
+
+async def _notify_tools_changed(mcp: FastMCP, ctx: Context) -> None:
+    """Tell clients the tool list changed; a failure to notify is logged and never raised.
+
+    Two paths, one per protocol era. ``FastMCP.notify_tools_changed`` publishes server-wide to
+    every open ``subscriptions/listen`` stream that asked for tool changes (2026-07-28, which
+    has no other channel). A handshake-era session has no such stream, so the calling session
+    gets ``notifications/tools/list_changed`` from this request; other handshake-era sessions
+    see the change on their next ``tools/list``.
+    """
+    try:
+        await mcp.notify_tools_changed()
+        request_context = ctx.request_context
+        if request_context is not None and request_context.protocol_version not in MODERN_PROTOCOL_VERSIONS:
+            await ctx.send_notification(ToolListChangedNotification())
+    except Exception:
+        logger.warning("Could not send the tools list_changed notification.")
+
 
 
 def register_governance_tools(mcp: FastMCP, client: SnowflakeClient) -> None:
@@ -76,11 +111,21 @@ def register_governance_tools(mcp: FastMCP, client: SnowflakeClient) -> None:
         name="use_connection",
         description="Dynamically switch the active Snowflake session to a different connection profile from ~/.snowflake/connections.toml.",
     )
-    async def snowflake_use_connection(connection_name: str) -> dict[str, Any]:
-        """Switch active connection profile on the fly."""
+    async def snowflake_use_connection(connection_name: str, ctx: Context) -> dict[str, Any]:
+        """Switch active connection profile on the fly.
+
+        When the switch changes the active profile or its read-only state, clients are told the
+        tool list changed (``notifications/tools/list_changed``), because a read-only profile
+        hides the mutating tools. A switch that fails part way can still have changed the active
+        profile, so the notice follows the state, not the outcome. A switch to the same profile
+        and state sends nothing.
+        """
+        before = _tool_list_state(client.config)
+        failure: BaseException | None = None
+        result: dict[str, Any] = {}
         try:
             new_cfg = client.switch_connection(connection_name=connection_name)
-            return {
+            result = {
                 "status": "success",
                 "message": f"Successfully switched active Snowflake connection to '{connection_name}'.",
                 "account": new_cfg.account,
@@ -90,7 +135,11 @@ def register_governance_tools(mcp: FastMCP, client: SnowflakeClient) -> None:
             }
         except Exception as e:
             failure = status_error(e)
-        raise failure from None
+        if _tool_list_state(client.config) != before:
+            await _notify_tools_changed(mcp, ctx)
+        if failure is not None:
+            raise failure from None
+        return result
 
     @mcp.tool(
         name="list_roles",

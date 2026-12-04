@@ -109,7 +109,7 @@ Prefer `ROLE_RESTRICTION` on a programmatic access token set to the read-only ro
 1. **Snowflake CLI Inheritance (`~/.snowflake/connections.toml`)**:
    Zero-configuration connection. If you have configured connections via `snow`, the server automatically connects to your default or specified profile (`-c <conn_name>`).
 2. **Dynamic Profile Switching**:
-   Switch active connection profiles on the fly via `governance_use_connection(connection_name)` and inspect available profiles with `governance_list_connections`.
+   Switch active connection profiles on the fly via `governance_use_connection(connection_name)` and inspect available profiles with `governance_list_connections`. When a switch changes the active profile or its read-only state, clients are told the tool list changed (`notifications/tools/list_changed`), because a read-only profile hides the mutating tools. A client on the 2026-07-28 protocol receives it on a `subscriptions/listen` stream opened with `toolsListChanged`. A handshake-era session receives it only on the call that switched, so its other sessions see the change on their next `tools/list`. A switch to the same profile and state sends nothing. The server advertises `tools.listChanged` on both.
 3. **Programmatic Access Tokens (PAT) / OAuth**:
    Set `token` in connections profile or `SNOWFLAKE_TOKEN`.
 4. **RSA Key-Pair JWT Authentication**:
