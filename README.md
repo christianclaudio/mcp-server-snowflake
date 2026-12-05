@@ -325,6 +325,7 @@ Replace `mcp.example.com` with the host name clients use to reach the server.
 * Only `snowflake-mcp` refuses a tokenless public bind (exit code 2). `fastmcp run` and `mcp.http_app()` enforce the token when it is set but do not refuse a tokenless public bind.
 * A token changed after the server is built is not picked up; restart the server.
 * In the default (stateful) HTTP mode, a session idle for 30 minutes expires: its next request gets HTTP 404 and the client must start a new session. Change this with FastMCP's `session_idle_timeout` (on `http_app()`) or `FASTMCP_HTTP_SESSION_IDLE_TIMEOUT` (seconds, or `none` to never expire); see the [FastMCP 4.1.0 release](https://github.com/PrefectHQ/fastmcp/releases/tag/v4.1.0) and [#5229](https://github.com/PrefectHQ/fastmcp/pull/5229).
+* Streamable HTTP rejects a request body larger than 4 MiB (`MAX_REQUEST_BODY_SIZE` in `server.py`, in bytes) with HTTP 413 before any tool runs; `http_app(max_request_body_size=...)` overrides it per app. The cap applies to `streamable-http` only: the legacy `sse` transport keeps the MCP SDK's own fixed 4 MiB limit. Needs FastMCP 4.2.7 or later.
 </details>
 
 ---
