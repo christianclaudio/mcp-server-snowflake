@@ -62,9 +62,9 @@ dependencies = [
     "snowflake-connector-python>=5.2.0",
     "snowflake-core>=1.14.0",
     "pydantic>=2.14.4",
-    "cryptography>=50.0.2",
+    "cryptography>=51.0.0",
     "python-dotenv>=1.2.4",
-    "httpx>=0.28.1",
+    "httpx>=0.29.0",
 ]
 
 [project.optional-dependencies]
@@ -77,7 +77,7 @@ dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.4.1.post1",
     "pytest-cov>=7.1.0",
-    "opentelemetry-sdk>=1.45.2,<1.46",
+    "opentelemetry-sdk>=1.45.3,<1.46",
     "mypy>=2.4.1",
     "ruff>=0.17.6",
     "build>=1.6.1",

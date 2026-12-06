@@ -12,9 +12,9 @@
       "snowflake-connector-python>=5.2.0",
       "snowflake-core>=1.14.0",
       "pydantic>=2.14.4",
-      "cryptography>=50.0.2",
+      "cryptography>=51.0.0",
       "python-dotenv>=1.2.4",
-      "httpx>=0.28.1"
+      "httpx>=0.29.0"
     ]
   },
   "deployment": {
