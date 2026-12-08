@@ -32,7 +32,7 @@
         },
         {
           "name": "SNOWFLAKE_PASSWORD",
-          "description": "Snowflake password (if using password authentication)",
+          "description": "Snowflake password (discouraged fallback; recommended: a PAT in SNOWFLAKE_TOKEN or key-pair in SNOWFLAKE_PRIVATE_KEY_PATH / SNOWFLAKE_PRIVATE_KEY_RAW)",
           "isRequired": false,
           "format": "string",
           "isSecret": true

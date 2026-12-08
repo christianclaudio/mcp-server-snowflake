@@ -43,7 +43,11 @@ def run_init_wizard() -> None:
     else:
         print("\n⚠️ No ~/.snowflake/connections.toml file found.")
         print("  You can configure one using the Snowflake CLI (`snow connection add`)")
-        print("  or set environment variables: SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER, SNOWFLAKE_PASSWORD.")
+        print(
+            "  or set environment variables: SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER, and a recommended "
+            "PAT (SNOWFLAKE_TOKEN) or key-pair (SNOWFLAKE_PRIVATE_KEY_PATH / SNOWFLAKE_PRIVATE_KEY_RAW). "
+            "SNOWFLAKE_PASSWORD is a discouraged fallback."
+        )
         default_prof = "default"
 
     print("\n📋 Ready-to-copy MCP Client Configurations:\n")
