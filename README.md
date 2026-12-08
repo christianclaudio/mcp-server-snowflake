@@ -119,6 +119,15 @@ Prefer `ROLE_RESTRICTION` on a programmatic access token set to the read-only ro
 6. **Environment Variables**:
    Standard `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER`, `SNOWFLAKE_PASSWORD`, `SNOWFLAKE_WAREHOUSE`, `SNOWFLAKE_DATABASE`, `SNOWFLAKE_SCHEMA`, `SNOWFLAKE_ROLE`.
 
+### Recommended authentication: PAT or key-pair, not a password
+
+For new setups, authenticate with a programmatic access token (PAT) or key-pair authentication instead of a password:
+
+- **PAT:** set `SNOWFLAKE_TOKEN` to the token. If `SNOWFLAKE_AUTHENTICATOR` is unset, the server uses `PROGRAMMATIC_ACCESS_TOKEN`; set `SNOWFLAKE_AUTHENTICATOR=oauth` to present the token as an OAuth token ([programmatic access tokens](https://docs.snowflake.com/en/user-guide/programmatic-access-tokens)).
+- **Key-pair:** set `SNOWFLAKE_PRIVATE_KEY_PATH` to the PEM private key file, or `SNOWFLAKE_PRIVATE_KEY_RAW` to the PEM key itself, plus `SNOWFLAKE_PRIVATE_KEY_PASSPHRASE` if the key is encrypted ([key-pair authentication](https://docs.snowflake.com/en/user-guide/key-pair-auth)).
+
+`SNOWFLAKE_PASSWORD` still works for SQL tools, but it is discouraged. Snowflake is deprecating single-factor password sign-ins: in phase 3, enforced on a rolling basis from August to October 2026, human users cannot authenticate with a password alone, and service users are blocked from password authentication ([planning for the deprecation of single-factor password sign-ins](https://docs.snowflake.com/en/user-guide/security-mfa-rollout)). REST-backed tools already refuse password authentication; they need key-pair, PAT or OAuth-token authentication ([REST authentication](https://docs.snowflake.com/en/developer-guide/snowflake-rest-api/authentication)).
+
 ---
 
 ## 📦 Installation & Quickstart
