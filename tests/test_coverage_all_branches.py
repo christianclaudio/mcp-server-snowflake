@@ -314,3 +314,35 @@ def test_init_wizard_no_profiles(capsys: pytest.CaptureFixture[str]) -> None:
             run_init_wizard()
         assert exc.value.code == 0
         assert "No ~/.snowflake/connections.toml file found" in capsys.readouterr().out
+
+
+def test_init_wizard_recommends_pat_or_key_pair_before_password(capsys: pytest.CaptureFixture[str]) -> None:
+    """The no-profile --init hint names the recommended PAT / key-pair options before SNOWFLAKE_PASSWORD."""
+    from snowflake_mcp.cli import run_init_wizard
+
+    with patch("snowflake_mcp.cli.SnowflakeConfig.list_available_connections", return_value=[]):
+        with pytest.raises(SystemExit):
+            run_init_wizard()
+    out = capsys.readouterr().out
+    lines = [line for line in out.splitlines() if line.strip().startswith("or set environment variables:")]
+    assert len(lines) == 1
+    line = lines[0]
+    password_at = line.index("SNOWFLAKE_PASSWORD")
+    for recommended in ("SNOWFLAKE_TOKEN", "SNOWFLAKE_PRIVATE_KEY_PATH", "SNOWFLAKE_PRIVATE_KEY_RAW"):
+        assert line.index(recommended) < password_at, f"{recommended} should be named before SNOWFLAKE_PASSWORD"
+    assert "recommended" in line
+    assert "fallback" in line
+
+
+def test_server_json_password_description_recommends_pat_or_key_pair() -> None:
+    """The registry SNOWFLAKE_PASSWORD description presents PAT / key-pair as recommended, password as fallback."""
+    root = Path(__file__).resolve().parents[1]
+    server = json.loads((root / "server.json").read_text(encoding="utf-8"))
+    env_vars = {var["name"]: var for var in server["packages"][0]["environmentVariables"]}
+    for name in ("SNOWFLAKE_TOKEN", "SNOWFLAKE_PRIVATE_KEY_PATH", "SNOWFLAKE_PRIVATE_KEY_RAW"):
+        assert name in env_vars, f"{name} missing from server.json"
+    desc = env_vars["SNOWFLAKE_PASSWORD"]["description"]
+    assert "recommended" in desc
+    assert "fallback" in desc
+    for recommended in ("SNOWFLAKE_TOKEN", "SNOWFLAKE_PRIVATE_KEY_PATH", "SNOWFLAKE_PRIVATE_KEY_RAW"):
+        assert recommended in desc

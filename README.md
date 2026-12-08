@@ -119,6 +119,15 @@ Prefer `ROLE_RESTRICTION` on a programmatic access token set to the read-only ro
 6. **Environment Variables**:
    Standard `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER`, `SNOWFLAKE_PASSWORD`, `SNOWFLAKE_WAREHOUSE`, `SNOWFLAKE_DATABASE`, `SNOWFLAKE_SCHEMA`, `SNOWFLAKE_ROLE`.
 
+### Recommended authentication: PAT or key-pair, not a password
+
+For new setups, authenticate with a programmatic access token (PAT) or key-pair authentication instead of a password:
+
+- **PAT:** set `SNOWFLAKE_TOKEN` to the token. If `SNOWFLAKE_AUTHENTICATOR` is unset, the server uses `PROGRAMMATIC_ACCESS_TOKEN`; set `SNOWFLAKE_AUTHENTICATOR=oauth` to present the token as an OAuth token ([programmatic access tokens](https://docs.snowflake.com/en/user-guide/programmatic-access-tokens)). If you switch to a PAT, unset `SNOWFLAKE_PRIVATE_KEY_PATH`, `SNOWFLAKE_PRIVATE_KEY_RAW` and `SNOWFLAKE_PRIVATE_KEY_PASSPHRASE`, and remove `private_key_path`, `private_key_raw` and `private_key_passphrase` from your `connections.toml` profile (the server falls back to them when the variables are unset): REST-backed tools use a configured private key ahead of `SNOWFLAKE_TOKEN`, and SQL connections open `SNOWFLAKE_PRIVATE_KEY_PATH` when it is set and `SNOWFLAKE_PRIVATE_KEY_RAW` is not, so a leftover key path that points to a missing file fails the connection.
+- **Key-pair:** set `SNOWFLAKE_PRIVATE_KEY_PATH` to the PEM private key file, or `SNOWFLAKE_PRIVATE_KEY_RAW` to the PEM key itself, plus `SNOWFLAKE_PRIVATE_KEY_PASSPHRASE` if the key is encrypted ([key-pair authentication](https://docs.snowflake.com/en/user-guide/key-pair-auth)).
+
+`SNOWFLAKE_PASSWORD` still works for SQL tools, but it is discouraged. Snowflake is deprecating single-factor password sign-ins: in phase 3, enforced on a rolling basis beginning August 2026; the estimated dates are August 2026 - October 2026, and these dates are subject to change. In this phase, human users cannot authenticate with a password alone, and service users are blocked from password authentication ([planning for the deprecation of single-factor password sign-ins](https://docs.snowflake.com/en/user-guide/security-mfa-rollout)). The phases described in that topic don't apply to reader accounts, trial accounts, or Snowflake Postgres. REST-backed tools already refuse password authentication; they need key-pair, PAT or OAuth-token authentication ([REST authentication](https://docs.snowflake.com/en/developer-guide/snowflake-rest-api/authentication)).
+
 ---
 
 ## 📦 Installation & Quickstart

@@ -41,6 +41,7 @@ Destructive operations (e.g. `DROP DATABASE`, `DROP SCHEMA`, `DROP TABLE`, `TRUN
 ### 4. Credential Protection
 - Never commit credentials to git.
 - Tokens, passwords, and RSA private keys are handled in memory and excluded from MCP logs.
+- Prefer a programmatic access token (PAT, `SNOWFLAKE_TOKEN`) or key-pair authentication (`SNOWFLAKE_PRIVATE_KEY_PATH` or `SNOWFLAKE_PRIVATE_KEY_RAW`) over `SNOWFLAKE_PASSWORD`. Snowflake is deprecating single-factor password sign-ins; see [planning for the deprecation of single-factor password sign-ins](https://docs.snowflake.com/en/user-guide/security-mfa-rollout).
 
 ### 5. Release Provenance
 Each release's wheel, sdist and GHCR image carry a GitHub build provenance attestation, created by a separate `attest` job that holds only `contents: read`, `id-token: write` and `attestations: write` (no GitHub Release or GHCR credentials). Verify before installing:
