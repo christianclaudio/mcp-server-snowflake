@@ -201,6 +201,14 @@ docker run -i --rm mcp-server-snowflake
 | **18. Cortex AI & NLP Extensions** | 27 | `cortex_complete`, `cortex_summarize`, `cortex_sentiment`, `cortex_extract_answer`, `cortex_translate`, `cortex_search`, `cortex_embed_text_768`, `cortex_analyst_query`, `cortex_run_agent`, `cortex_list_agents`, `cortex_list_search_services`, `cortex_describe_search_service`, `cortex_create_search_service`, `cortex_suspend_search_service`, `cortex_resume_search_service`, `cortex_drop_search_service`, `cortex_suggest_search`, `cortex_list_models`, `cortex_chat_completion`, `cortex_message_completion`, `cortex_generate_response`, `cortex_suggest_verified_queries`, `cortex_generate_semantic_model`, `cortex_preselect_semantic_model_tables`, `cortex_suggest_semantic_model_metrics`, `cortex_list_semantic_model_optimizations`, `cortex_get_semantic_model_optimization` |
 | **19. Composite Agent Workflows** | 8 | `recipes_health_check`, `recipes_inspect_table_with_sample`, `recipes_profile_table`, `recipes_warehouse_scale_and_execute`, `recipes_clone_table_recipe`, `recipes_export_query_to_stage`, `recipes_account_usage_summary`, `recipes_discover_schema_lineage` |
 
+### Interactive view for `queries_query`
+
+Clients that advertise the MCP Apps extension (`io.modelcontextprotocol/ui`) and list `text/html;profile=mcp-app` in its `mimeTypes` get an interactive view of `queries_query`: a sortable table of the returned rows, and a bar chart above the table when the result has exactly two columns, one label column and one numeric column, and at least one row.
+
+Clients that do not advertise that extension, and clients that advertise it without `text/html;profile=mcp-app`, get the same text and the same structured result as before. A handshake before 2026-07-28 does not repeat extension settings on each request. When that handshake's session capabilities still list `text/html;profile=mcp-app`, the view is returned; when they do not, the result stays the plain one. Apps clients get those same result fields in the structured result, with the view beside them.
+
+The renderer is bundled and served by this server, so the UI resource declares no external domains. The bundled page is 7,062,377 bytes. `PREFAB_RENDERER_URL`, when set, overrides bundled delivery and adds that origin to the resource content security policy. An empty `PREFAB_BUNDLED_RENDERER` also selects CDN delivery; this server sets bundled delivery only when that variable is unset.
+
 ---
 
 ## 🔌 Integration Guides for AI Assistants & IDEs

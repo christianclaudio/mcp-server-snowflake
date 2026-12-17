@@ -55,6 +55,8 @@ classifiers = [
 dependencies = [
     "mcp>=2.3.0",
     "fastmcp>=4.2.10",
+    "fastmcp[apps]>=4.2.10",
+    "prefab-ui>=0.22.0,<=0.22.0",
     # certifi floor from FastMCP's October 2026 certificate authority incident notice:
     # https://github.com/PrefectHQ/fastmcp/blob/main/SECURITY.md#certificate-authority-incident-october-2026
     # snowflake-connector-python verifies Snowflake TLS against certifi's bundle.

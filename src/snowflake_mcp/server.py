@@ -6,11 +6,12 @@ import importlib.util
 import inspect
 import logging
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 
 from fastmcp import FastMCP
+from fastmcp.server.transforms import Transform
 from fastmcp.tools import FunctionTool, Tool
 from mcp.types import CallToolResult, ToolAnnotations
 
@@ -213,6 +214,24 @@ def _unwrap_provider(provider: Any) -> tuple[Any, str | None]:
                     namespace = prefix
         current = current._inner
     return current, namespace
+
+
+def _namespaced_prefab_renderer(uri: str) -> bool:
+    """True for a mount-prefixed copy of the shared Prefab renderer URI.
+
+    The root server synthesizes ``ui://prefab/renderer/<digest>/renderer.html``.
+    A mounted domain synthesizes the same page, and its namespace transform
+    rewrites that URI to ``ui://<domain>/prefab/renderer/...``, which is not
+    readable. The tool's ``_meta.ui.resourceUri`` is the shared URI.
+    """
+    return uri.startswith("ui://") and "/prefab/renderer/" in uri and not uri.startswith("ui://prefab/renderer/")
+
+
+class _SharedPrefabRenderer(Transform):
+    """List the one shared Prefab renderer, not the mount-prefixed copy."""
+
+    async def list_resources(self, resources: Sequence[Any]) -> Sequence[Any]:
+        return [resource for resource in resources if not _namespaced_prefab_renderer(str(resource.uri))]
 
 
 def _annotate_local_tools(server: FastMCP) -> None:
@@ -432,6 +451,8 @@ def create_server(
     and attaches on every profile. Code Mode is opt-in, full-profile only, and
     mutually exclusive with tool search.
     """
+    # The bundled Prefab renderer is self-contained, so the UI resource declares no external domains.
+    os.environ.setdefault("PREFAB_BUNDLED_RENDERER", "1")
     snow_client = client or SnowflakeClient(config=config or SnowflakeConfig.from_env_or_config())
     raw_profile = profile if profile is not None else os.environ.get("SNOWFLAKE_MCP_PROFILE", "full")
     active = get_profile(raw_profile)
@@ -491,6 +512,7 @@ def create_server(
         register(domain, snow_client)
         _annotate_local_tools(domain)
         mcp.mount(domain, namespace=namespace)
+    mcp.add_transform(_SharedPrefabRenderer())
 
     tool_mgr = _ToolManagerCompat(mcp)
     mcp._tool_manager = tool_mgr  # type: ignore[attr-defined]
