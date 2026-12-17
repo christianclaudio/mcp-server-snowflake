@@ -128,24 +128,39 @@ def _is_error_column(column: Any) -> bool:
 def _view_cell(column: Any, value: Any) -> Any:
     """A cell the renderer can show without evaluating it.
 
-    Error-keyed columns are redacted here. The view copy uses ``c0``..``cN``, so the
-    middleware walk would no longer see the original column name. Dict and list cells
-    become JSON strings: prefab-ui 0.22.0's DataTable renders an object whose ``type``
-    is a string as a component (``q1t``, then ``b && q1t(t) ? b(t) : ...``), and that
-    component can carry ``onMount`` actions.
+    Error-keyed columns (``error``, ``restore_error``, ``warning``, ``*_error``) are
+    redacted by name. A dict or list is then passed through ``redact_error_payload``
+    before it is serialized, whatever the column is called: a nested ``status ==
+    "error"`` object, a nested ``error`` key, or a list of those would otherwise
+    survive inside the JSON string. The view copy uses ``c0``..``cN``, and the
+    middleware does not parse those strings. Dict and list cells become JSON strings
+    because prefab-ui 0.22.0's DataTable renders an object whose ``type`` is a string
+    as a component (``q1t``, then ``b && q1t(t) ? b(t) : ...``), and that component
+    can carry ``onMount`` actions.
     """
     if _is_error_column(column):
         redacted = redact_error_payload({column: value})
         if isinstance(redacted, dict) and column in redacted:
             value = redacted[column]
     if isinstance(value, (dict, list)):
+        value = redact_error_payload(value)
         return json.dumps(value, ensure_ascii=False)
     return value
 
 
 def _view_rows(columns: list[Any], rows: list[Any]) -> list[dict[str, Any]]:
-    """One dict per returned row, addressed by ``c0``..``cN`` instead of the SQL alias."""
-    return [{f"c{index}": _view_cell(column, row.get(column)) for index, column in enumerate(columns)} for row in rows]
+    """One dict per returned row, addressed by ``c0``..``cN`` instead of the SQL alias.
+
+    The rows are copied from ``redact_error_payload(rows)``, the same walk the
+    middleware applies to ``data``, so the view copy and the result rows agree.
+    ``_view_cell`` redacts again before serializing a dict or list, which is
+    idempotent on an already-redacted value.
+    """
+    redacted_rows = cast(list[Any], redact_error_payload(rows))
+    return [
+        {f"c{index}": _view_cell(column, row.get(column)) for index, column in enumerate(columns)}
+        for row in redacted_rows
+    ]
 
 
 def _query_view(res: dict[str, Any]) -> tuple[Column, dict[str, Any]]:

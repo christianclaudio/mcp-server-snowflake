@@ -20,6 +20,7 @@ from mcp.client.extension import advertise
 
 from snowflake_mcp.config import SnowflakeConfig
 from snowflake_mcp.connection import SnowflakeClient
+from snowflake_mcp.errors import redact_error_payload
 from snowflake_mcp.server import create_server
 from snowflake_mcp.tools.queries import APP_MIME_TYPE, _client_wants_query_view
 
@@ -423,6 +424,30 @@ PAYLOADS: dict[str, dict[str, Any]] = {
         "returned_rows": 1,
         "columns": ["payload"],
         "data": [{"payload": {"type": "Button", "onMount": {"action": "toolCall", "tool": "queries_query"}}}],
+        "has_more": False,
+    },
+    "nested_status_error": {
+        "query_id": "q-nest-status",
+        "row_count": 1,
+        "returned_rows": 1,
+        "columns": ["payload"],
+        "data": [{"payload": {"status": "error", "password": "SECRET_A", "msg": "token=SECRET_B"}}],
+        "has_more": False,
+    },
+    "nested_error_key": {
+        "query_id": "q-nest-key",
+        "row_count": 1,
+        "returned_rows": 1,
+        "columns": ["payload"],
+        "data": [{"payload": {"error": "password=SECRET_C"}}],
+        "has_more": False,
+    },
+    "nested_error_list": {
+        "query_id": "q-nest-list",
+        "row_count": 1,
+        "returned_rows": 1,
+        "columns": ["payload"],
+        "data": [{"payload": [{"status": "error", "password": "SECRET_D"}]}],
         "has_more": False,
     },
 }
@@ -883,10 +908,10 @@ def _bound_props(structured: dict[str, Any]) -> None:
         assert column["header"] == f"{{{{ q_h{index} }}}}"
     for chart in _of_type(structured, "BarChart"):
         assert chart["data"] == "{{ q_rows }}"
-        assert chart["xAxis"].startswith("c")
-        assert chart["series"][0]["dataKey"].startswith("c")
-        assert chart["series"][0]["label"].startswith("{{ q_h")
-        assert chart["series"][0]["label"].endswith(" }}")
+        data_key = chart["series"][0]["dataKey"]
+        assert isinstance(data_key, str) and data_key.startswith("c") and data_key[1:].isdigit()
+        assert chart["xAxis"].startswith("c") and str(chart["xAxis"])[1:].isdigit()
+        assert chart["series"][0]["label"] == f"{{{{ q_h{data_key[1:]} }}}}"
 
 
 @pytest.mark.asyncio
@@ -963,6 +988,28 @@ async def test_object_cell_with_type_is_a_json_string() -> None:
         for value in row.values():
             assert not isinstance(value, (dict, list))
     assert structured["data"] == [{"payload": original}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "secret"),
+    [
+        ("nested_status_error", "SECRET_A"),
+        ("nested_status_error", "SECRET_B"),
+        ("nested_error_key", "SECRET_C"),
+        ("nested_error_list", "SECRET_D"),
+    ],
+)
+async def test_nested_error_cells_are_redacted_in_the_view(case: str, secret: str) -> None:
+    """A nested error object under an ordinary column is redacted before it is serialized."""
+    raw = PAYLOADS[case]["data"][0]["payload"]
+    result = await _call(case, extensions=_apps_extensions())
+    blob = json.dumps(result.structured_content)
+    assert secret not in blob
+    cell = result.structured_content["state"]["q_rows"][0]["c0"]
+    assert isinstance(cell, str)
+    assert cell == json.dumps(redact_error_payload(raw), ensure_ascii=False)
+    assert secret not in cell
 
 
 def test_prefab_pin_matches_fastmcp_json() -> None:
