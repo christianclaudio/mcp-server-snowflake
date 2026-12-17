@@ -455,7 +455,8 @@ TOOL_FIXTURES: dict[str, tuple[dict[str, Any], str]] = {
     "governance_list_accounts": ({}, "success"),
     "governance_list_database_roles": ({}, "success"),
     "governance_list_future_grants": ({}, "success"),
-    "governance_list_grants_of_role": ({"role_name": "E2E_MCP_MISSING_OBJECT"}, "success"),
+    # dispatch_tool_call fills role_name from SNOWFLAKE_ROLE at run time.
+    "governance_list_grants_of_role": ({"role_name": ""}, "success"),
     "governance_list_grants_on_object": ({"object_type": "TABLE"}, "success"),
     "governance_list_grants_to_database_role": ({"database_role": "E2E_MCP_MISSING_OBJECT"}, "success"),
     "governance_list_managed_accounts": ({}, "success"),
@@ -576,6 +577,7 @@ EXPLICIT_TOOL_SKIPS: dict[str, str] = {}
 # time and the user from CURRENT_USER(), so neither lives in the repo. The probe is skipped when
 # the variable is unset.
 _ENV_NAMED_FIXTURES: dict[str, str] = {
+    "governance_list_grants_of_role": "SNOWFLAKE_ROLE",
     "governance_list_grants_to_role": "SNOWFLAKE_ROLE",
     "governance_list_grants_to_user": "SNOWFLAKE_USER",
 }
@@ -605,6 +607,22 @@ _ACCOUNT_USAGE_DENIED_MARKERS = ("schema 'snowflake.account_usage' does not exis
 # must succeed.
 _SHOW_ACCOUNTS_TOOLS = frozenset({"governance_list_accounts"})
 _SHOW_ACCOUNTS_DENIED_MARKERS = ("insufficient privileges", "003001")
+# Row access policies are edition-gated. The 2026-12-17 Standard-edition trial run
+# returned 000002 (0A000) Unsupported feature for these two tools. The skip counts
+# only when the error code, the SQLSTATE, and that text are all present, and only
+# for this allowlist.
+_EDITION_GATED_TOOLS = frozenset(
+    {
+        "horizon_describe_row_access_policy",
+        "horizon_list_row_access_policies",
+    }
+)
+_EDITION_CODE_RE = re.compile(r"(?<!\d)000002(?!\d)")
+_EDITION_SQLSTATE_RE = re.compile(r"(?<![0-9A-Za-z])0A000(?![0-9A-Za-z])")
+_EDITION_FEATURE_TEXT = "Unsupported feature"
+EDITION_UNSUPPORTED_SKIP_REASON = (
+    "Snowflake reported unsupported feature 000002 (SQLSTATE 0A000); this account edition does not offer the feature."
+)
 # Cortex Search Suggest answers HTTP 403 with code 399104 ("Cortex Search Suggest API is not enabled")
 # when the account does not offer it.
 _CORTEX_UNAVAILABLE_MARKERS = (
@@ -663,6 +681,17 @@ def _account_usage_denied(tool_name: str, text: str) -> bool:
 
 def _show_accounts_denied(tool_name: str, text: str) -> bool:
     return tool_name in _SHOW_ACCOUNTS_TOOLS and _contains_any(text, _SHOW_ACCOUNTS_DENIED_MARKERS)
+
+
+def _edition_unsupported(tool_name: str, text: str) -> bool:
+    """True for an allowlisted tool whose error is 000002, SQLSTATE 0A000, and Unsupported feature."""
+    if tool_name not in _EDITION_GATED_TOOLS:
+        return False
+    return (
+        _EDITION_CODE_RE.search(text) is not None
+        and _EDITION_SQLSTATE_RE.search(text) is not None
+        and _EDITION_FEATURE_TEXT in text
+    )
 
 
 def _analyst_code_value(value: object) -> str | None:
@@ -1098,6 +1127,8 @@ async def dispatch_tool_call(
             return ("SKIP", False, "CURRENT_USER() is not available")
         _RESOLVED_LIVE_NAMES.add(user_name)
         arguments = {**arguments, "user_name": user_name}
+    if tool_name == "governance_list_grants_of_role":
+        arguments = {**arguments, "role_name": os.environ["SNOWFLAKE_ROLE"].strip()}
     if expect == "cortex" and _cortex_skip_requested():
         return ("SKIP", False, CORTEX_SKIP_REASON)
 
@@ -1110,6 +1141,8 @@ async def dispatch_tool_call(
         message = str(exc)
         if no_warehouse(message):
             return ("SKIP", True, NO_WAREHOUSE_REASON)
+        if _edition_unsupported(tool_name, message):
+            return ("SKIP", True, EDITION_UNSUPPORTED_SKIP_REASON)
         if expect == "confirm" and _contains_any(message, _CONFIRM_MARKERS):
             return ("PASS", True, None)
         if expect == "rejected" and _contains_any(message, _rejection_markers(tool_name)):
@@ -1127,6 +1160,8 @@ async def dispatch_tool_call(
             return ("SKIP", True, NO_WAREHOUSE_REASON)
         if expect != "confirm" and _contains_any(message, _REST_AUTH_MARKERS):
             return ("SKIP", True, REST_AUTH_SKIP_REASON)
+        if _edition_unsupported(tool_name, message):
+            return ("SKIP", True, EDITION_UNSUPPORTED_SKIP_REASON)
         if expect == "success" and (
             _account_usage_denied(tool_name, message) or _show_accounts_denied(tool_name, message)
         ):
@@ -1150,6 +1185,8 @@ async def dispatch_tool_call(
         return ("SKIP", True, NO_WAREHOUSE_REASON)
     if res.is_error and expect != "confirm" and _contains_any(body, _REST_AUTH_MARKERS):
         return ("SKIP", True, REST_AUTH_SKIP_REASON)
+    if res.is_error and _edition_unsupported(tool_name, body):
+        return ("SKIP", True, EDITION_UNSUPPORTED_SKIP_REASON)
     if expect == "confirm":
         if _contains_any(body, _CONFIRM_MARKERS):
             return ("PASS", bool(res.is_error), None)
@@ -2145,6 +2182,33 @@ async def test_grants_probes_skip_when_env_is_unset(monkeypatch: pytest.MonkeyPa
     srv.call_tool.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_grants_of_role_reads_session_role_at_call_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The probe uses SNOWFLAKE_ROLE when it runs, and skips with no stand-in name when it is blank."""
+    assert TOOL_FIXTURES["governance_list_grants_of_role"] == ({"role_name": ""}, "success")
+    assert _ENV_NAMED_FIXTURES["governance_list_grants_of_role"] == "SNOWFLAKE_ROLE"
+    monkeypatch.setenv("SNOWFLAKE_ROLE", " ")
+    monkeypatch.setenv("SNOWFLAKE_USER", "e2e.fake.login@example.com")
+    monkeypatch.setattr(sys.modules[__name__], "_RESOLVED_LIVE_NAMES", set())
+    srv = AsyncMock()
+    assert await dispatch_tool_call(srv, "governance_list_grants_of_role", False) == (
+        "SKIP",
+        False,
+        "SNOWFLAKE_ROLE is not set",
+    )
+    srv.call_tool.assert_not_awaited()
+
+    monkeypatch.setenv("SNOWFLAKE_ROLE", "E2E_FAKE_ROLE")
+    srv.call_tool.side_effect = ValueError("failed for role E2E_FAKE_ROLE and e2e.fake.login@example.com")
+    status, is_error, message = await dispatch_tool_call(srv, "governance_list_grants_of_role", False)
+    assert srv.call_tool.await_args.args == ("governance_list_grants_of_role", {"role_name": "E2E_FAKE_ROLE"})
+    assert (status, is_error) == ("FAIL", True)
+    assert message is not None
+    assert "e2e.fake.login" not in message
+    assert "[redacted user]" in message
+    assert TOOL_FIXTURES["governance_list_grants_of_role"][0] == {"role_name": ""}
+
+
 _CODE_BUNDLE_505167 = (
     'Snowflake REST request failed (400): {"code": "505167", "message": "invalid notebook configuration: '
     'query_id is not a valid uuid: invalid uuid length: 22"}'
@@ -2214,6 +2278,88 @@ async def test_show_accounts_privilege_denied_is_success_pass(denied: str) -> No
     assert await dispatch_tool_call(mock_srv, "governance_list_accounts", False) == ("PASS", False, None)
     mock_srv.call_tool.return_value = _json_result({"status": "error", "error": "warehouse suspended"}, is_error=True)
     assert (await dispatch_tool_call(mock_srv, "governance_list_accounts", False))[0] == "FAIL"
+
+
+_EDITION_UNSUPPORTED = "000002 (0A000): SQL compilation error: Unsupported feature 'ROW ACCESS POLICY'."
+_EDITION_SKIP = ("SKIP", True, EDITION_UNSUPPORTED_SKIP_REASON)
+
+
+def _edition_error_body(text: str) -> str:
+    return json.dumps({"status": "error", "error": text})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", sorted(_EDITION_GATED_TOOLS))
+async def test_edition_unsupported_on_allowlisted_tool_skips(name: str) -> None:
+    """A full 000002 / 0A000 / Unsupported feature error skips, and a success does not."""
+    assert _EDITION_GATED_TOOLS == frozenset({"horizon_describe_row_access_policy", "horizon_list_row_access_policies"})
+    body = _edition_error_body(_EDITION_UNSUPPORTED)
+    srv = AsyncMock()
+    srv.call_tool.side_effect = ToolError(body)
+    assert await dispatch_tool_call(srv, name, False) == _EDITION_SKIP
+    srv.call_tool.side_effect = SafetyViolationError(body)
+    assert await dispatch_tool_call(srv, name, False) == _EDITION_SKIP
+    srv.call_tool.side_effect = None
+    srv.call_tool.return_value = _json_result(body, is_error=True)
+    assert await dispatch_tool_call(srv, name, False) == _EDITION_SKIP
+    assert _EDITION_SKIP[0] == "SKIP"
+    assert _EDITION_SKIP[2] != CORTEX_SKIP_REASON
+
+    srv.call_tool.return_value = _json_result({"status": "success", "row_access_policies": []})
+    if TOOL_FIXTURES[name][1] == "success":
+        assert await dispatch_tool_call(srv, name, False) == ("PASS", False, None)
+    else:
+        assert (await dispatch_tool_call(srv, name, False))[0] == "FAIL"
+
+
+@pytest.mark.asyncio
+async def test_edition_unsupported_outside_allowlist_fails() -> None:
+    """The same 000002 / 0A000 / Unsupported feature error fails on a tool that is not allowlisted."""
+    assert "warehouses_list_warehouses" not in _EDITION_GATED_TOOLS
+    body = _edition_error_body(_EDITION_UNSUPPORTED)
+    srv = AsyncMock()
+    srv.call_tool.side_effect = ToolError(body)
+    assert (await dispatch_tool_call(srv, "warehouses_list_warehouses", False))[0] == "FAIL"
+    srv.call_tool.side_effect = None
+    srv.call_tool.return_value = _json_result(body, is_error=True)
+    result = await dispatch_tool_call(srv, "warehouses_list_warehouses", False)
+    assert result[0] == "FAIL"
+    assert result[2] != EDITION_UNSUPPORTED_SKIP_REASON
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    [
+        "000002 (42000): SQL compilation error: Unsupported feature 'ROW ACCESS POLICY'.",
+        "000002 (0A000): SQL compilation error: feature is not offered on this account.",
+        "1000002 (0A000): SQL compilation error: Unsupported feature 'ROW ACCESS POLICY'.",
+    ],
+    ids=["missing-sqlstate", "missing-text", "code-not-whole"],
+)
+async def test_edition_code_missing_sqlstate_or_text_fails(text: str) -> None:
+    """000002 alone does not skip: SQLSTATE 0A000 and the Unsupported feature text are both required."""
+    name = "horizon_list_row_access_policies"
+    body = _edition_error_body(text)
+    srv = AsyncMock()
+    srv.call_tool.side_effect = ToolError(body)
+    assert (await dispatch_tool_call(srv, name, False))[0] == "FAIL"
+    srv.call_tool.side_effect = None
+    srv.call_tool.return_value = _json_result(body, is_error=True)
+    assert (await dispatch_tool_call(srv, name, False))[0] == "FAIL"
+
+
+@pytest.mark.asyncio
+async def test_row_access_describe_not_found_still_passes_as_rejected() -> None:
+    """A missing policy on an edition that offers the feature stays the rejected pass."""
+    name = "horizon_describe_row_access_policy"
+    assert TOOL_FIXTURES[name][1] == "rejected"
+    srv = AsyncMock()
+    srv.call_tool.return_value = _json_result(
+        {"status": "error", "error": "E2E_MCP_MISSING_OBJECT does not exist or not authorized."},
+        is_error=True,
+    )
+    assert await dispatch_tool_call(srv, name, False) == ("PASS", True, None)
 
 
 @pytest.mark.asyncio
