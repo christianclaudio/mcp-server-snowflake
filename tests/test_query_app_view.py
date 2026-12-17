@@ -385,6 +385,46 @@ PAYLOADS: dict[str, dict[str, Any]] = {
         "data": [{"quarter": "Q1", "revenue": 4}],
         "has_more": False,
     },
+    "template_cell": {
+        "query_id": "q-tmpl-cell",
+        "row_count": 1,
+        "returned_rows": 1,
+        "columns": ["note"],
+        "data": [{"note": "x={{ missing }}"}],
+        "has_more": False,
+    },
+    "template_alias": {
+        "query_id": "q-tmpl-alias",
+        "row_count": 1,
+        "returned_rows": 1,
+        "columns": ["x={{ gone }}"],
+        "data": [{"x={{ gone }}": "kept"}],
+        "has_more": False,
+    },
+    "numeric_template_alias": {
+        "query_id": "q-tmpl-one",
+        "row_count": 1,
+        "returned_rows": 1,
+        "columns": ["{{ 1 }}"],
+        "data": [{"{{ 1 }}": "shown"}],
+        "has_more": False,
+    },
+    "dotted_numeric": {
+        "query_id": "q-dotted",
+        "row_count": 2,
+        "returned_rows": 2,
+        "columns": ["city", "a.b"],
+        "data": [{"city": "East", "a.b": 7}, {"city": "West", "a.b": 3}],
+        "has_more": False,
+    },
+    "typed_object": {
+        "query_id": "q-typed",
+        "row_count": 1,
+        "returned_rows": 1,
+        "columns": ["payload"],
+        "data": [{"payload": {"type": "Button", "onMount": {"action": "toolCall", "tool": "queries_query"}}}],
+        "has_more": False,
+    },
 }
 
 T1_CASES = (
@@ -528,11 +568,16 @@ async def test_apps_client_gets_view() -> None:
     tables = _of_type(structured, "DataTable")
     assert len(tables) == 1
     table = tables[0]
-    assert table["rows"] == STRUCTURED["normal_rows"]["data"]
-    assert table["columns"]
+    assert table["rows"] == "{{ q_rows }}"
+    assert [column["key"] for column in table["columns"]] == ["c0", "c1"]
+    assert [column["header"] for column in table["columns"]] == ["{{ q_h0 }}", "{{ q_h1 }}"]
     assert all(column["sortable"] is True for column in table["columns"])
     assert table["search"] is False
     assert table["paginated"] is False
+    state = structured["state"]
+    assert state["q_h0"] == "region"
+    assert state["q_h1"] == "revenue"
+    assert state["q_rows"] == [{"c0": "East", "c1": 10}, {"c0": "West", "c1": 20}]
 
 
 @pytest.mark.asyncio
@@ -547,8 +592,11 @@ async def test_chart_present_for_label_and_numeric(case: str) -> None:
     assert len(tables) == 1
     plain = STRUCTURED[case]
     label, numeric = plain["columns"]
-    assert charts[0]["xAxis"] == label
-    assert charts[0]["series"] == [{"dataKey": numeric, "label": numeric}]
+    assert charts[0]["data"] == "{{ q_rows }}"
+    assert charts[0]["xAxis"] == "c0"
+    assert charts[0]["series"] == [{"dataKey": "c1", "label": "{{ q_h1 }}"}]
+    assert structured["state"]["q_h0"] == label
+    assert structured["state"]["q_h1"] == numeric
     column = next(node for node in _walk(structured["view"]) if node.get("type") == "Column")
     assert [child["type"] for child in column["children"]] == ["BarChart", "DataTable"]
 
@@ -569,9 +617,14 @@ async def test_nulls_in_numeric_column() -> None:
     partial = await _call("nulls", extensions=_apps_extensions())
     charts = _of_type(partial.structured_content, "BarChart")
     assert len(charts) == 1
-    assert charts[0]["xAxis"] == "name"
-    assert charts[0]["series"][0]["dataKey"] == "amount"
-    assert charts[0]["data"] == STRUCTURED["nulls"]["data"]
+    assert charts[0]["data"] == "{{ q_rows }}"
+    assert charts[0]["xAxis"] == "c0"
+    assert charts[0]["series"][0]["dataKey"] == "c1"
+    assert charts[0]["series"][0]["label"] == "{{ q_h1 }}"
+    assert partial.structured_content["state"]["q_rows"] == [
+        {"c0": "a", "c1": None},
+        {"c0": None, "c1": 3},
+    ]
     absent = await _call("all_null_numeric", extensions=_apps_extensions())
     assert _of_type(absent.structured_content, "BarChart") == []
 
@@ -650,7 +703,8 @@ async def test_error_keyed_values_are_redacted_on_both_paths(apps: bool) -> None
     assert "[REDACTED]" in blob
     if apps:
         tables = _of_type(result.structured_content, "DataTable")
-        assert tables[0]["rows"] == STRUCTURED["redaction"]["data"]
+        assert tables[0]["rows"] == "{{ q_rows }}"
+        assert result.structured_content["data"] == STRUCTURED["redaction"]["data"]
 
 
 @pytest.mark.asyncio
@@ -750,7 +804,7 @@ async def test_apps_structured_content_superset_of_result(case: str) -> None:
     assert set(plain).isdisjoint(ENVELOPE_KEYS)
     assert all(key in apps and apps[key] == plain[key] for key in plain)
     assert set(plain) < set(apps)
-    assert set(apps) - set(plain) == {"$prefab", "view"}
+    assert set(apps) - set(plain) == {"$prefab", "view", "state"}
     assert "_meta" not in apps
 
 
@@ -816,7 +870,99 @@ async def test_decimal_values_through_execute_query(apps: bool) -> None:
     assert data == [{"dec": 1.5, "whole": 7, "nan": None}]
     if apps:
         tables = _of_type(result.structured_content, "DataTable")
-        assert tables[0]["rows"] == [{"dec": 1.5, "whole": 7, "nan": None}]
+        assert tables[0]["rows"] == "{{ q_rows }}"
+        assert result.structured_content["state"]["q_rows"] == [{"c0": 1.5, "c1": 7, "c2": None}]
+
+
+def _bound_props(structured: dict[str, Any]) -> None:
+    """Table and chart props that carry data are exactly one ``{{ ref }}``."""
+    table = _of_type(structured, "DataTable")[0]
+    assert table["rows"] == "{{ q_rows }}"
+    for index, column in enumerate(table["columns"]):
+        assert column["key"] == f"c{index}"
+        assert column["header"] == f"{{{{ q_h{index} }}}}"
+    for chart in _of_type(structured, "BarChart"):
+        assert chart["data"] == "{{ q_rows }}"
+        assert chart["xAxis"].startswith("c")
+        assert chart["series"][0]["dataKey"].startswith("c")
+        assert chart["series"][0]["label"].startswith("{{ q_h")
+        assert chart["series"][0]["label"].endswith(" }}")
+
+
+@pytest.mark.asyncio
+async def test_template_cell_stays_literal_in_state() -> None:
+    """A cell containing ``{{ }}`` is stored as that string and bound by one reference."""
+    result = await _call("template_cell", extensions=_apps_extensions())
+    structured = result.structured_content
+    _bound_props(structured)
+    assert structured["state"]["q_h0"] == "note"
+    assert structured["state"]["q_rows"] == [{"c0": "x={{ missing }}"}]
+    assert structured["data"] == [{"note": "x={{ missing }}"}]
+
+
+@pytest.mark.asyncio
+async def test_template_alias_is_bound_not_inlined() -> None:
+    """A column alias containing ``{{ }}`` is the state value, not the header prop."""
+    result = await _call("template_alias", extensions=_apps_extensions())
+    structured = result.structured_content
+    _bound_props(structured)
+    assert structured["state"]["q_h0"] == "x={{ gone }}"
+    assert structured["state"]["q_rows"] == [{"c0": "kept"}]
+    table = _of_type(structured, "DataTable")[0]
+    assert table["columns"][0]["header"] == "{{ q_h0 }}"
+    assert table["columns"][0]["key"] == "c0"
+
+
+@pytest.mark.asyncio
+async def test_numeric_template_alias_does_not_become_a_column_key() -> None:
+    """A ``{{ 1 }}`` alias stays in state. No column key is derived from it."""
+    alias = "{{ 1 }}"
+    result = await _call("numeric_template_alias", extensions=_apps_extensions())
+    assert result.is_error is False
+    structured = result.structured_content
+    _bound_props(structured)
+    table = _of_type(structured, "DataTable")[0]
+    assert table["columns"][0]["header"] == "{{ q_h0 }}"
+    assert table["columns"][0]["key"] == "c0"
+    assert alias not in {column["key"] for column in table["columns"]}
+    assert structured["state"]["q_h0"] == alias
+    assert structured["state"]["q_rows"] == [{"c0": "shown"}]
+    assert structured["columns"] == [alias]
+    assert structured["data"] == [{alias: "shown"}]
+
+
+@pytest.mark.asyncio
+async def test_dotted_alias_uses_synthetic_chart_key() -> None:
+    """``a.b`` is a numeric column key ``c1``, not an accessor path."""
+    result = await _call("dotted_numeric", extensions=_apps_extensions())
+    structured = result.structured_content
+    _bound_props(structured)
+    charts = _of_type(structured, "BarChart")
+    assert len(charts) == 1
+    assert charts[0]["xAxis"] == "c0"
+    assert charts[0]["data"] == "{{ q_rows }}"
+    assert charts[0]["series"] == [{"dataKey": "c1", "label": "{{ q_h1 }}"}]
+    assert structured["state"]["q_h0"] == "city"
+    assert structured["state"]["q_h1"] == "a.b"
+    assert structured["state"]["q_rows"] == [{"c0": "East", "c1": 7}, {"c0": "West", "c1": 3}]
+    assert structured["data"][0]["a.b"] == 7
+
+
+@pytest.mark.asyncio
+async def test_object_cell_with_type_is_a_json_string() -> None:
+    """A dict cell, including one with a string ``type``, reaches the view as JSON text."""
+    original = {"type": "Button", "onMount": {"action": "toolCall", "tool": "queries_query"}}
+    result = await _call("typed_object", extensions=_apps_extensions())
+    structured = result.structured_content
+    _bound_props(structured)
+    cell = structured["state"]["q_rows"][0]["c0"]
+    assert isinstance(cell, str)
+    assert json.loads(cell) == original
+    for row in structured["state"]["q_rows"]:
+        assert isinstance(row, dict)
+        for value in row.values():
+            assert not isinstance(value, (dict, list))
+    assert structured["data"] == [{"payload": original}]
 
 
 def test_prefab_pin_matches_fastmcp_json() -> None:

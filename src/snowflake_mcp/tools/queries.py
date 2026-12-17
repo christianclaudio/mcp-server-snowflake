@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, cast
 
 from fastmcp import Context, FastMCP
@@ -19,7 +20,7 @@ from snowflake_mcp.connection import (
     quote_literal,
     read_only_enabled,
 )
-from snowflake_mcp.errors import SafetyViolationError, status_error
+from snowflake_mcp.errors import SafetyViolationError, redact_error_payload, status_error
 
 # SYSTEM$CANCEL_QUERY answers with a successful row in both cases below, matched case-insensitively.
 # Not running (unknown, already finished, or not visible): the documented `!abort` example at
@@ -119,31 +120,77 @@ def _chart_columns(res: dict[str, Any]) -> tuple[str, str] | None:
     return label, numeric[0]
 
 
-def _query_view(res: dict[str, Any]) -> Column:
-    """A sortable table of the returned rows, with a bar chart above it when the rule holds."""
+def _is_error_column(column: Any) -> bool:
+    """True for the keys ``redact_error_payload`` treats as handler exceptions."""
+    return isinstance(column, str) and (column in {"error", "restore_error", "warning"} or column.endswith("_error"))
+
+
+def _view_cell(column: Any, value: Any) -> Any:
+    """A cell the renderer can show without evaluating it.
+
+    Error-keyed columns are redacted here. The view copy uses ``c0``..``cN``, so the
+    middleware walk would no longer see the original column name. Dict and list cells
+    become JSON strings: prefab-ui 0.22.0's DataTable renders an object whose ``type``
+    is a string as a component (``q1t``, then ``b && q1t(t) ? b(t) : ...``), and that
+    component can carry ``onMount`` actions.
+    """
+    if _is_error_column(column):
+        redacted = redact_error_payload({column: value})
+        if isinstance(redacted, dict) and column in redacted:
+            value = redacted[column]
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)
+    return value
+
+
+def _view_rows(columns: list[Any], rows: list[Any]) -> list[dict[str, Any]]:
+    """One dict per returned row, addressed by ``c0``..``cN`` instead of the SQL alias."""
+    return [{f"c{index}": _view_cell(column, row.get(column)) for index, column in enumerate(columns)} for row in rows]
+
+
+def _query_view(res: dict[str, Any]) -> tuple[Column, dict[str, Any]]:
+    """A sortable table of the returned rows, with a bar chart above it when the rule holds.
+
+    Rows, headers, and the chart series label are single ``{{ ref }}`` props.
+    prefab-ui 0.22.0 ``sv`` calls ``g$t`` first: that returns the inner expression
+    only when the whole string is one ``{{ ... }}`` and the inside has no further
+    braces. ``sv`` then returns ``f$t``'s value unchanged, not ``String(value)``,
+    so the state value is not interpolated again. A mixed string is concatenated
+    and stringified. Column keys stay ``cI`` because ``accessorKey`` splits on ``.``.
+    """
+    columns = list(res["columns"])
+    state: dict[str, Any] = {"q_rows": _view_rows(columns, list(res["data"]))}
+    for index, column in enumerate(columns):
+        state[f"q_h{index}"] = column
     children: list[Any] = []
     axes = _chart_columns(res)
     if axes is not None:
         label, numeric = axes
+        label_index = columns.index(label)
+        numeric_index = columns.index(numeric)
         children.append(
             BarChart(
-                data=res["data"],
-                series=[ChartSeries(dataKey=numeric, label=numeric)],
-                xAxis=label,
+                data="{{ q_rows }}",
+                series=[ChartSeries(dataKey=f"c{numeric_index}", label=f"{{{{ q_h{numeric_index} }}}}")],
+                xAxis=f"c{label_index}",
             )
         )
     children.append(
         DataTable(
-            columns=[DataTableColumn(key=column, header=column, sortable=True) for column in res["columns"]],
-            rows=res["data"],
+            columns=[
+                DataTableColumn(key=f"c{index}", header=f"{{{{ q_h{index} }}}}", sortable=True)
+                for index in range(len(columns))
+            ],
+            rows="{{ q_rows }}",
         )
     )
-    return Column(children=children)
+    return Column(children=children), state
 
 
 def _query_tool_result(res: dict[str, Any]) -> ToolResult:
     """Apps result: the same text as today, and the result dict merged over the Prefab envelope."""
-    envelope = PrefabApp(view=_query_view(res)).to_json()
+    view, state = _query_view(res)
+    envelope = PrefabApp(view=view, state=state).to_json()
     return ToolResult(
         content=[TextContent(type="text", text=default_serializer(res))],
         structured_content={**envelope, **res},
