@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Any
+import json
+from typing import Any, cast
 
-from fastmcp import FastMCP
+from fastmcp import Context, FastMCP
+from fastmcp.apps import UI_EXTENSION_ID
+from fastmcp.tools.base import ToolResult, default_serializer
+from mcp.types import TextContent
+from prefab_ui import PrefabApp
+from prefab_ui.components import Column, DataTable, DataTableColumn
+from prefab_ui.components.charts import BarChart, ChartSeries
 
 from snowflake_mcp.connection import (
     SnowflakeClient,
@@ -13,7 +20,7 @@ from snowflake_mcp.connection import (
     quote_literal,
     read_only_enabled,
 )
-from snowflake_mcp.errors import SafetyViolationError, status_error
+from snowflake_mcp.errors import SafetyViolationError, redact_error_payload, status_error
 
 # SYSTEM$CANCEL_QUERY answers with a successful row in both cases below, matched case-insensitively.
 # Not running (unknown, already finished, or not visible): the documented `!abort` example at
@@ -54,16 +61,169 @@ def _cancel_result(query_id: str, rows: Any) -> dict[str, Any]:
     return {**result, "cancelled": None}
 
 
+APP_MIME_TYPE = "text/html;profile=mcp-app"
+
+
+def _client_wants_query_view(ctx: Context | None) -> bool:
+    """True when the client advertised MCP Apps and the HTML app MIME type.
+
+    ``client_extension_settings`` reads this request's ``_meta``. When that is
+    absent, the session capabilities are the same source ``client_supports_extension``
+    uses, including a handshake that is not repeated on the request.
+    """
+    if ctx is None:
+        return False
+    # A direct call can forward the injected default, which is the dependency
+    # object rather than a Context. That is the same as no client.
+    supports_extension = getattr(ctx, "client_supports_extension", None)
+    if not callable(supports_extension) or not supports_extension(UI_EXTENSION_ID):
+        return False
+    settings: Any = ctx.client_extension_settings(UI_EXTENSION_ID)
+    if settings is None:
+        try:
+            caps = ctx.session.client_capabilities
+        except RuntimeError:
+            return False
+        extensions: Any = None
+        if caps is not None:
+            extensions = caps.extensions or (caps.model_extra or {}).get("extensions")
+        settings = extensions.get(UI_EXTENSION_ID) if isinstance(extensions, dict) else None
+    if not isinstance(settings, dict):
+        return False
+    mime_types = settings.get("mimeTypes")
+    return isinstance(mime_types, list | tuple) and APP_MIME_TYPE in mime_types
+
+
+def _is_numeric_column(rows: list[Any], name: str) -> bool:
+    """A column with at least one non-null value, all of them int or float and not bool."""
+    seen = False
+    for row in rows:
+        value = row.get(name)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        seen = True
+    return seen
+
+
+def _chart_columns(res: dict[str, Any]) -> tuple[str, str] | None:
+    """Return ``(label, numeric)`` when the result is a two-column chart, else None."""
+    columns = res["columns"]
+    rows = res["data"]
+    if len(columns) != 2 or not rows:
+        return None
+    numeric = [column for column in columns if _is_numeric_column(rows, column)]
+    if len(numeric) != 1:
+        return None
+    label = columns[0] if columns[1] == numeric[0] else columns[1]
+    return label, numeric[0]
+
+
+def _is_error_column(column: Any) -> bool:
+    """True for the keys ``redact_error_payload`` treats as handler exceptions."""
+    return isinstance(column, str) and (column in {"error", "restore_error", "warning"} or column.endswith("_error"))
+
+
+def _view_cell(column: Any, value: Any) -> Any:
+    """A cell the renderer can show without evaluating it.
+
+    Error-keyed columns (``error``, ``restore_error``, ``warning``, ``*_error``) are
+    redacted by name. A dict or list is then passed through ``redact_error_payload``
+    before it is serialized, whatever the column is called: a nested ``status ==
+    "error"`` object, a nested ``error`` key, or a list of those would otherwise
+    survive inside the JSON string. The view copy uses ``c0``..``cN``, and the
+    middleware does not parse those strings. Dict and list cells become JSON strings
+    because prefab-ui 0.22.0's DataTable renders an object whose ``type`` is a string
+    as a component (``q1t``, then ``b && q1t(t) ? b(t) : ...``), and that component
+    can carry ``onMount`` actions.
+    """
+    if _is_error_column(column):
+        redacted = redact_error_payload({column: value})
+        if isinstance(redacted, dict) and column in redacted:
+            value = redacted[column]
+    if isinstance(value, (dict, list)):
+        value = redact_error_payload(value)
+        return json.dumps(value, ensure_ascii=False)
+    return value
+
+
+def _view_rows(columns: list[Any], rows: list[Any]) -> list[dict[str, Any]]:
+    """One dict per returned row, addressed by ``c0``..``cN`` instead of the SQL alias.
+
+    The rows are copied from ``redact_error_payload(rows)``, the same walk the
+    middleware applies to ``data``, so the view copy and the result rows agree.
+    ``_view_cell`` redacts again before serializing a dict or list, which is
+    idempotent on an already-redacted value.
+    """
+    redacted_rows = cast(list[Any], redact_error_payload(rows))
+    return [
+        {f"c{index}": _view_cell(column, row.get(column)) for index, column in enumerate(columns)}
+        for row in redacted_rows
+    ]
+
+
+def _query_view(res: dict[str, Any]) -> tuple[Column, dict[str, Any]]:
+    """A sortable table of the returned rows, with a bar chart above it when the rule holds.
+
+    Rows, headers, and the chart series label are single ``{{ ref }}`` props.
+    prefab-ui 0.22.0 ``sv`` calls ``g$t`` first: that returns the inner expression
+    only when the whole string is one ``{{ ... }}`` and the inside has no further
+    braces. ``sv`` then returns ``f$t``'s value unchanged, not ``String(value)``,
+    so the state value is not interpolated again. A mixed string is concatenated
+    and stringified. Column keys stay ``cI`` because ``accessorKey`` splits on ``.``.
+    """
+    columns = list(res["columns"])
+    state: dict[str, Any] = {"q_rows": _view_rows(columns, list(res["data"]))}
+    for index, column in enumerate(columns):
+        state[f"q_h{index}"] = column
+    children: list[Any] = []
+    axes = _chart_columns(res)
+    if axes is not None:
+        label, numeric = axes
+        label_index = columns.index(label)
+        numeric_index = columns.index(numeric)
+        children.append(
+            BarChart(
+                data="{{ q_rows }}",
+                series=[ChartSeries(dataKey=f"c{numeric_index}", label=f"{{{{ q_h{numeric_index} }}}}")],
+                xAxis=f"c{label_index}",
+            )
+        )
+    children.append(
+        DataTable(
+            columns=[
+                DataTableColumn(key=f"c{index}", header=f"{{{{ q_h{index} }}}}", sortable=True)
+                for index in range(len(columns))
+            ],
+            rows="{{ q_rows }}",
+        )
+    )
+    return Column(children=children), state
+
+
+def _query_tool_result(res: dict[str, Any]) -> ToolResult:
+    """Apps result: the same text as today, and the result dict merged over the Prefab envelope."""
+    view, state = _query_view(res)
+    envelope = PrefabApp(view=view, state=state).to_json()
+    return ToolResult(
+        content=[TextContent(type="text", text=default_serializer(res))],
+        structured_content={**envelope, **res},
+    )
+
+
 def register_query_tools(mcp: FastMCP, client: SnowflakeClient) -> None:
     """Register query execution and management tools."""
 
     @mcp.tool(
         name="query",
         description="Execute a SQL SELECT or read-only query on Snowflake and return structured rows with metadata.",
+        app=True,
     )
     async def snowflake_query(
         query: str,
         max_rows: int | None = 100,
+        ctx: Context | None = None,
     ) -> dict[str, Any]:
         """Execute a read-only SQL query."""
         enforce_caller_read_only_sql(query, tool="queries_query")
@@ -71,6 +231,8 @@ def register_query_tools(mcp: FastMCP, client: SnowflakeClient) -> None:
         try:
             res = client.execute_query(query, max_rows=max_rows)
             res["status"] = "success"
+            if _client_wants_query_view(ctx):
+                return cast(dict[str, Any], _query_tool_result(res))
             return res
         except Exception as e:
             failure = status_error(e)

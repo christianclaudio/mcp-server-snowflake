@@ -765,6 +765,9 @@ wheels = [
 ]
 
 [package.optional-dependencies]
+apps = [
+    { name = "fastmcp-slim", extra = ["apps"] },
+]
 code-mode = [
     { name = "fastmcp-slim", extra = ["code-mode"] },
 ]
@@ -788,6 +791,9 @@ wheels = [
 ]
 
 [package.optional-dependencies]
+apps = [
+    { name = "prefab-ui" },
+]
 client = [
     { name = "beartype", version = "0.23.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
     { name = "email-validator" },
@@ -1400,9 +1406,10 @@ source = { editable = "." }
 dependencies = [
     { name = "certifi" },
     { name = "cryptography" },
-    { name = "fastmcp" },
+    { name = "fastmcp", extra = ["apps"] },
     { name = "httpx" },
     { name = "mcp" },
+    { name = "prefab-ui" },
     { name = "pydantic" },
     { name = "python-dotenv" },
     { name = "snowflake-connector-python" },
@@ -1437,12 +1444,14 @@ requires-dist = [
     { name = "certifi", specifier = ">=2026.11.20" },
     { name = "cryptography", specifier = ">=51.0.1" },
     { name = "fastmcp", specifier = ">=4.2.10" },
+    { name = "fastmcp", extras = ["apps"], specifier = ">=4.2.10" },
     { name = "fastmcp", extras = ["code-mode"], marker = "extra == 'code-mode'", specifier = ">=4.2.10" },
     { name = "fastmcp", extras = ["code-mode"], marker = "extra == 'dev'", specifier = ">=4.2.10" },
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "mcp", specifier = ">=2.3.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=2.5.0" },
     { name = "opentelemetry-sdk", marker = "extra == 'dev'", specifier = ">=1.46.2,<1.47" },
+    { name = "prefab-ui", specifier = "<=0.22.0,>=0.22.0" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.2.0" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.4.1.post1" },
@@ -1689,6 +1698,20 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/f9/e2/3e91f31a7d2b083fe6ef3fa267035b518369d9511ffab804f839851d2779/pluggy-1.6.0.tar.gz", hash = "sha256:7dcc130b76258d33b90f61b658791dede3486c3e6bfb003ee5c9bfb396dd22f3", size = 69412, upload-time = "2025-05-15T12:30:07.975Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/54/20/4d324d65cc6d9205fabedc306948156824eb9f0ee1633355a8f7ec5c66bf/pluggy-1.6.0-py3-none-any.whl", hash = "sha256:e920276dd6813095e9377c0bc5566d94c932c33b27a3e3945d8389c374dd4746", size = 20538, upload-time = "2025-05-15T12:30:06.134Z" },
+]
+
+[[package]]
+name = "prefab-ui"
+version = "0.22.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cyclopts" },
+    { name = "pydantic" },
+    { name = "rich" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/67/61/dbd75317ea7a3db5b308f543fe2b3891bcdc3eafcc66b7561b3f31a99bc6/prefab_ui-0.22.0.tar.gz", hash = "sha256:d8a2e8331f167155f4f3d7edd111458c80bd7393e7afdd056b122203fafa8ffe", size = 4533901, upload-time = "2026-12-14T17:14:40.966Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/54/70/89284bbe0d5c7ae928d93bd05b3a2c07120ad07afc7186072081f0903ff1/prefab_ui-0.22.0-py3-none-any.whl", hash = "sha256:5526c4bd1d50b36745cf5f5500467da3d91eb1a86587297df4cf97ad8d435c24", size = 2072321, upload-time = "2026-12-14T17:14:39.627Z" },
 ]
 
 [[package]]

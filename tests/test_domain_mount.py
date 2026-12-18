@@ -53,7 +53,13 @@ async def test_tools_list_is_flat_domain_names(mock_client: SnowflakeClient) -> 
     prompts = await mcp.list_prompts()
     resources = await mcp.list_resources()
     assert prompts == []
-    assert resources == []
+    assert len(resources) == 1
+    resource = resources[0]
+    uri = str(resource.uri)
+    assert uri.startswith("ui://prefab/renderer/")
+    assert uri.endswith("/renderer.html")
+    mime_type = resource.mime_type
+    assert mime_type == "text/html;profile=mcp-app"
 
 
 @pytest.mark.asyncio
