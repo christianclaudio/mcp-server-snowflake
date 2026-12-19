@@ -144,7 +144,7 @@ def _view_cell(column: Any, value: Any) -> Any:
             value = redacted[column]
     if isinstance(value, (dict, list)):
         value = redact_error_payload(value)
-        return json.dumps(value, ensure_ascii=False)
+        return json.dumps(value, ensure_ascii=False, default=str)
     return value
 
 

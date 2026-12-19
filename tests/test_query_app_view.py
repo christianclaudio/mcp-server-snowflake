@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
 import tomllib
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -448,6 +450,66 @@ PAYLOADS: dict[str, dict[str, Any]] = {
         "returned_rows": 1,
         "columns": ["payload"],
         "data": [{"payload": [{"status": "error", "password": "SECRET_D"}]}],
+        "has_more": False,
+    },
+    "nested_date_decimal_dict": {
+        "query_id": "q-nest-date-dict",
+        "row_count": 1,
+        "returned_rows": 1,
+        "columns": ["payload"],
+        "data": [
+            {
+                "payload": {
+                    "when": date(2026, 12, 19),
+                    "seen": datetime(2026, 12, 19, 3, 57, 0),
+                    "amount": Decimal("1.50"),
+                }
+            }
+        ],
+        "has_more": False,
+    },
+    "nested_date_decimal_list": {
+        "query_id": "q-nest-date-list",
+        "row_count": 1,
+        "returned_rows": 1,
+        "columns": ["payload"],
+        "data": [{"payload": [date(2026, 1, 2), datetime(2026, 1, 2, 8, 30, 0), Decimal("7")]}],
+        "has_more": False,
+    },
+    "nested_error_date_decimal_dict": {
+        "query_id": "q-nest-err-date-dict",
+        "row_count": 1,
+        "returned_rows": 1,
+        "columns": ["payload"],
+        "data": [
+            {
+                "payload": {
+                    "status": "error",
+                    "password": "SECRET_E",
+                    "when": date(2026, 12, 19),
+                    "amount": Decimal("1.50"),
+                }
+            }
+        ],
+        "has_more": False,
+    },
+    "nested_error_date_decimal_list": {
+        "query_id": "q-nest-err-date-list",
+        "row_count": 1,
+        "returned_rows": 1,
+        "columns": ["payload"],
+        "data": [
+            {
+                "payload": [
+                    {
+                        "status": "error",
+                        "password": "SECRET_F",
+                        "when": date(2026, 1, 2),
+                        "amount": Decimal("7"),
+                    }
+                ]
+            }
+        ],
         "has_more": False,
     },
 }
@@ -1010,6 +1072,58 @@ async def test_nested_error_cells_are_redacted_in_the_view(case: str, secret: st
     assert isinstance(cell, str)
     assert cell == json.dumps(redact_error_payload(raw), ensure_ascii=False)
     assert secret not in cell
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["nested_date_decimal_dict", "nested_date_decimal_list"])
+async def test_nested_date_and_decimal_cells_serialize_on_apps_path(case: str) -> None:
+    """Nested date, datetime, and Decimal values inside dict and list cells serialize on the Apps path."""
+    raw = PAYLOADS[case]["data"][0]["payload"]
+    snapshot = copy.deepcopy(raw)
+    result = await _call(case, extensions=_apps_extensions())
+    assert result.is_error is False
+    cell = result.structured_content["state"]["q_rows"][0]["c0"]
+    assert isinstance(cell, str)
+    assert cell == json.dumps(redact_error_payload(snapshot), ensure_ascii=False, default=str)
+    parsed = json.loads(cell)
+    assert parsed == json.loads(json.dumps(snapshot, default=str))
+    assert raw == snapshot
+    if isinstance(raw, dict):
+        assert isinstance(raw["when"], date)
+        assert isinstance(raw["seen"], datetime)
+        assert isinstance(raw["amount"], Decimal)
+    else:
+        assert isinstance(raw[0], date)
+        assert isinstance(raw[1], datetime)
+        assert isinstance(raw[2], Decimal)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "secret"),
+    [
+        ("nested_error_date_decimal_dict", "SECRET_E"),
+        ("nested_error_date_decimal_list", "SECRET_F"),
+    ],
+)
+async def test_nested_error_cells_with_date_and_decimal_are_redacted(case: str, secret: str) -> None:
+    """Nested error payloads still redact when the same cell also holds a date and a Decimal."""
+    raw = PAYLOADS[case]["data"][0]["payload"]
+    snapshot = copy.deepcopy(raw)
+    result = await _call(case, extensions=_apps_extensions())
+    assert result.is_error is False
+    blob = json.dumps(result.structured_content)
+    assert secret not in blob
+    cell = result.structured_content["state"]["q_rows"][0]["c0"]
+    assert isinstance(cell, str)
+    assert cell == json.dumps(redact_error_payload(snapshot), ensure_ascii=False, default=str)
+    assert secret not in cell
+    assert "[REDACTED]" in cell
+    assert raw == snapshot
+    nested = raw[0] if isinstance(raw, list) else raw
+    assert nested["password"] == secret
+    assert isinstance(nested["when"], date)
+    assert isinstance(nested["amount"], Decimal)
 
 
 def test_prefab_pin_matches_fastmcp_json() -> None:
