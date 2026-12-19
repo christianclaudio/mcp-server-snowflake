@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
 import tomllib
+from datetime import date, datetime, time
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -22,7 +24,13 @@ from snowflake_mcp.config import SnowflakeConfig
 from snowflake_mcp.connection import SnowflakeClient
 from snowflake_mcp.errors import redact_error_payload
 from snowflake_mcp.server import create_server
-from snowflake_mcp.tools.queries import APP_MIME_TYPE, _client_wants_query_view
+from snowflake_mcp.tools.queries import (
+    APP_MIME_TYPE,
+    _client_wants_query_view,
+    _normalize_view_value,
+    _view_cell,
+    _view_rows,
+)
 
 TEXTS = {
     "normal_rows": '{"query_id":"q-normal","row_count":2,"returned_rows":2,"columns":["region","revenue"],"data":[{"region":"East","revenue":10},{"region":"West","revenue":20}],"has_more":false,"status":"success"}',
@@ -448,6 +456,107 @@ PAYLOADS: dict[str, dict[str, Any]] = {
         "returned_rows": 1,
         "columns": ["payload"],
         "data": [{"payload": [{"status": "error", "password": "SECRET_D"}]}],
+        "has_more": False,
+    },
+    "nested_date_decimal_dict": {
+        "query_id": "q-nest-date-dict",
+        "row_count": 1,
+        "returned_rows": 1,
+        "columns": ["payload"],
+        "data": [
+            {
+                "payload": {
+                    "when": date(2026, 12, 19),
+                    "seen": datetime(2026, 12, 19, 3, 57, 0),
+                    "at": time(3, 57, 0),
+                    "amount": Decimal("1.50"),
+                }
+            }
+        ],
+        "has_more": False,
+    },
+    "nested_date_decimal_list": {
+        "query_id": "q-nest-date-list",
+        "row_count": 1,
+        "returned_rows": 1,
+        "columns": ["payload"],
+        "data": [{"payload": [date(2026, 1, 2), datetime(2026, 1, 2, 8, 30, 0), time(8, 30, 0), Decimal("7")]}],
+        "has_more": False,
+    },
+    "nested_error_date_decimal_dict": {
+        "query_id": "q-nest-err-date-dict",
+        "row_count": 1,
+        "returned_rows": 1,
+        "columns": ["payload"],
+        "data": [
+            {
+                "payload": {
+                    "status": "error",
+                    "password": "SECRET_E",
+                    "when": date(2026, 12, 19),
+                    "amount": Decimal("1.50"),
+                }
+            }
+        ],
+        "has_more": False,
+    },
+    "nested_error_date_decimal_list": {
+        "query_id": "q-nest-err-date-list",
+        "row_count": 1,
+        "returned_rows": 1,
+        "columns": ["payload"],
+        "data": [
+            {
+                "payload": [
+                    {
+                        "status": "error",
+                        "password": "SECRET_F",
+                        "when": date(2026, 1, 2),
+                        "amount": Decimal("7"),
+                    }
+                ]
+            }
+        ],
+        "has_more": False,
+    },
+    "nested_error_bytes_ordinary": {
+        "query_id": "q-nest-bytes-ord",
+        "row_count": 1,
+        "returned_rows": 1,
+        "columns": ["payload"],
+        "data": [{"payload": {"status": "error", "error": bytearray(b"password=SECRET_A")}}],
+        "has_more": False,
+    },
+    "nested_error_bytes_error_col": {
+        "query_id": "q-nest-bytes-err",
+        "row_count": 1,
+        "returned_rows": 1,
+        "columns": ["error"],
+        "data": [{"error": b"password=SECRET_B"}],
+        "has_more": False,
+    },
+    "nested_error_bytearray_error_col": {
+        "query_id": "q-nest-ba-err",
+        "row_count": 1,
+        "returned_rows": 1,
+        "columns": ["error"],
+        "data": [{"error": bytearray(b"password=SECRET_C")}],
+        "has_more": False,
+    },
+    "nested_binary_dict_key": {
+        "query_id": "q-nest-bin-key",
+        "row_count": 1,
+        "returned_rows": 1,
+        "columns": ["payload"],
+        "data": [{"payload": {b"error": "password=SECRET_F", b"note": b"ok"}}],
+        "has_more": False,
+    },
+    "nested_unsupported_type": {
+        "query_id": "q-nest-unsup",
+        "row_count": 1,
+        "returned_rows": 1,
+        "columns": ["payload"],
+        "data": [{"payload": {"obj": object()}}],
         "has_more": False,
     },
 }
@@ -1010,6 +1119,166 @@ async def test_nested_error_cells_are_redacted_in_the_view(case: str, secret: st
     assert isinstance(cell, str)
     assert cell == json.dumps(redact_error_payload(raw), ensure_ascii=False)
     assert secret not in cell
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["nested_date_decimal_dict", "nested_date_decimal_list"])
+async def test_nested_date_and_decimal_cells_serialize_on_apps_path(case: str) -> None:
+    """Nested date, datetime, and Decimal values inside dict and list cells serialize on the Apps path."""
+    raw = PAYLOADS[case]["data"][0]["payload"]
+    snapshot = copy.deepcopy(raw)
+    result = await _call(case, extensions=_apps_extensions())
+    assert result.is_error is False
+    cell = result.structured_content["state"]["q_rows"][0]["c0"]
+    assert isinstance(cell, str)
+    assert cell == json.dumps(redact_error_payload(snapshot), ensure_ascii=False, default=str)
+    parsed = json.loads(cell)
+    assert parsed == json.loads(json.dumps(snapshot, default=str))
+    assert raw == snapshot
+    if isinstance(raw, dict):
+        assert isinstance(raw["when"], date)
+        assert isinstance(raw["seen"], datetime)
+        assert isinstance(raw["at"], time)
+        assert isinstance(raw["amount"], Decimal)
+    else:
+        assert isinstance(raw[0], date)
+        assert isinstance(raw[1], datetime)
+        assert isinstance(raw[2], time)
+        assert isinstance(raw[3], Decimal)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "secret"),
+    [
+        ("nested_error_date_decimal_dict", "SECRET_E"),
+        ("nested_error_date_decimal_list", "SECRET_F"),
+    ],
+)
+async def test_nested_error_cells_with_date_and_decimal_are_redacted(case: str, secret: str) -> None:
+    """Nested error payloads still redact when the same cell also holds a date and a Decimal."""
+    raw = PAYLOADS[case]["data"][0]["payload"]
+    snapshot = copy.deepcopy(raw)
+    result = await _call(case, extensions=_apps_extensions())
+    assert result.is_error is False
+    blob = json.dumps(result.structured_content)
+    assert secret not in blob
+    cell = result.structured_content["state"]["q_rows"][0]["c0"]
+    assert isinstance(cell, str)
+    assert cell == json.dumps(redact_error_payload(snapshot), ensure_ascii=False, default=str)
+    assert secret not in cell
+    assert "[REDACTED]" in cell
+    assert raw == snapshot
+    nested = raw[0] if isinstance(raw, list) else raw
+    assert nested["password"] == secret
+    assert isinstance(nested["when"], date)
+    assert isinstance(nested["amount"], Decimal)
+
+
+def _q_rows_blob(result: Any) -> str:
+    return json.dumps(result.structured_content["state"]["q_rows"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "secret", "original"),
+    [
+        ("nested_error_bytes_ordinary", "SECRET_A", bytearray(b"password=SECRET_A")),
+        ("nested_error_bytes_error_col", "SECRET_B", b"password=SECRET_B"),
+        ("nested_error_bytearray_error_col", "SECRET_C", bytearray(b"password=SECRET_C")),
+        ("nested_binary_dict_key", "SECRET_F", "password=SECRET_F"),
+    ],
+)
+async def test_nested_binary_error_cells_are_decoded_and_redacted(case: str, secret: str, original: Any) -> None:
+    """Nested binary under an error key is decoded as UTF-8, then redacted, without mutating input."""
+    row = PAYLOADS[case]["data"][0]
+    column = PAYLOADS[case]["columns"][0]
+    raw = row[column]
+    result = await _call(case, extensions=_apps_extensions())
+    assert result.is_error is False
+    blob = _q_rows_blob(result)
+    assert secret not in blob
+    assert secret not in json.dumps(result.structured_content["state"])
+    cell = result.structured_content["state"]["q_rows"][0]["c0"]
+    assert isinstance(cell, str)
+    assert secret not in cell
+    assert "[REDACTED]" in cell
+    current = row[column]
+    if case == "nested_binary_dict_key":
+        assert b"error" in current
+        assert current[b"error"] == original
+        assert current[b"note"] == b"ok"
+        assert current is raw
+    elif isinstance(raw, dict):
+        nested = raw["error"]
+        assert nested == original
+        assert isinstance(nested, type(original))
+        assert current is raw
+    else:
+        assert current == original
+        assert isinstance(current, type(original))
+        assert raw == original
+
+
+def test_memoryview_error_cells_are_decoded_and_redacted() -> None:
+    """The view walk decodes memoryview error values and redacts the secrets."""
+    ordinary = {"error": memoryview(b"token=SECRET_D")}
+    error_col = memoryview(b"password=SECRET_E")
+    ordinary_rows = _view_rows(["payload"], [{"payload": ordinary}])
+    error_rows = _view_rows(["error"], [{"error": error_col}])
+    ordinary_cell = ordinary_rows[0]["c0"]
+    error_cell = error_rows[0]["c0"]
+    assert isinstance(ordinary_cell, str)
+    assert isinstance(error_cell, str)
+    assert "SECRET_D" not in ordinary_cell
+    assert "SECRET_E" not in error_cell
+    assert "[REDACTED]" in ordinary_cell
+    assert "[REDACTED]" in error_cell
+    assert isinstance(ordinary["error"], memoryview)
+    assert ordinary["error"].tobytes() == b"token=SECRET_D"
+    assert isinstance(error_col, memoryview)
+    assert error_col.tobytes() == b"password=SECRET_E"
+
+
+def test_non_utf8_error_bytes_are_decoded_and_redacted() -> None:
+    """Non-UTF-8 error bytes are replaced, then redacted, including inside a nested tuple."""
+    raw = {
+        "status": "error",
+        "error": b"password=SECRET_G\xff",
+        "items": (b"token=SECRET_H",),
+    }
+    cell = _view_cell("payload", raw)
+    assert isinstance(cell, str)
+    assert "SECRET_G" not in cell
+    assert "SECRET_H" not in cell
+    assert "[REDACTED]" in cell
+    assert raw["error"] == b"password=SECRET_G\xff"
+    assert raw["items"] == (b"token=SECRET_H",)
+
+
+def test_non_utf8_binary_decodes_with_replacement() -> None:
+    """Undecodable bytes become U+FFFD and the original binary is left unchanged."""
+    raw = b"caf\xff"
+    decoded = _normalize_view_value({"note": raw, b"k": bytearray(b"v"), "mv": memoryview(b"z\xfe")})
+    assert decoded == {"note": "caf\ufffd", "k": "v", "mv": "z\ufffd"}
+    assert raw == b"caf\xff"
+
+
+def test_view_cell_decodes_binary_error_column() -> None:
+    """A binary error column name and value are decoded before redaction."""
+    value = bytearray(b"password=SECRET_I")
+    cell = _view_cell(b"error", value)
+    assert cell == "password=[REDACTED]"
+    assert value == bytearray(b"password=SECRET_I")
+
+
+def test_view_cell_rejects_unsupported_nested_type() -> None:
+    """A nested type other than date, time, or Decimal still raises TypeError."""
+    raw = PAYLOADS["nested_unsupported_type"]["data"][0]["payload"]
+    marker = raw["obj"]
+    with pytest.raises(TypeError, match="object"):
+        _view_cell("payload", raw)
+    assert raw["obj"] is marker
 
 
 def test_prefab_pin_matches_fastmcp_json() -> None:

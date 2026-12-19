@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from datetime import date, datetime, time
+from decimal import Decimal
 from typing import Any, cast
 
 from fastmcp import Context, FastMCP
@@ -125,6 +127,45 @@ def _is_error_column(column: Any) -> bool:
     return isinstance(column, str) and (column in {"error", "restore_error", "warning"} or column.endswith("_error"))
 
 
+_BINARY_TYPES = (bytes, bytearray, memoryview)
+
+
+def _decode_binary(value: bytes | bytearray | memoryview) -> str:
+    """Decode a binary value as UTF-8, replacing undecodable bytes."""
+    raw = value.tobytes() if isinstance(value, memoryview) else bytes(value)
+    return raw.decode("utf-8", errors="replace")
+
+
+def _normalize_view_value(value: Any) -> Any:
+    """Copy ``value``, decoding nested binary values and binary dict keys as UTF-8.
+
+    ``redact_error_payload`` only rewrites strings, so a nested ``bytes``,
+    ``bytearray``, or ``memoryview`` under an error key would otherwise survive
+    unchanged. The walk builds new dicts, lists, and tuples and leaves ``value``
+    untouched.
+    """
+    if isinstance(value, _BINARY_TYPES):
+        return _decode_binary(value)
+    if isinstance(value, dict):
+        normalized: dict[Any, Any] = {}
+        for key, item in value.items():
+            new_key = _decode_binary(key) if isinstance(key, _BINARY_TYPES) else key
+            normalized[new_key] = _normalize_view_value(item)
+        return normalized
+    if isinstance(value, list):
+        return [_normalize_view_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_normalize_view_value(item) for item in value)
+    return value
+
+
+def _json_default(value: Any) -> str:
+    """Serialize date, time, and Decimal leaves; reject every other unsupported type."""
+    if isinstance(value, (date, datetime, time, Decimal)):
+        return str(value)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def _view_cell(column: Any, value: Any) -> Any:
     """A cell the renderer can show without evaluating it.
 
@@ -132,19 +173,23 @@ def _view_cell(column: Any, value: Any) -> Any:
     redacted by name. A dict or list is then passed through ``redact_error_payload``
     before it is serialized, whatever the column is called: a nested ``status ==
     "error"`` object, a nested ``error`` key, or a list of those would otherwise
-    survive inside the JSON string. The view copy uses ``c0``..``cN``, and the
-    middleware does not parse those strings. Dict and list cells become JSON strings
-    because prefab-ui 0.22.0's DataTable renders an object whose ``type`` is a string
-    as a component (``q1t``, then ``b && q1t(t) ? b(t) : ...``), and that component
-    can carry ``onMount`` actions.
+    survive inside the JSON string. Nested binary values and binary dict keys are
+    decoded as UTF-8 first so redaction sees strings. The view copy uses ``c0``..``cN``,
+    and the middleware does not parse those strings. Dict and list cells become JSON
+    strings because prefab-ui 0.22.0's DataTable renders an object whose ``type`` is a
+    string as a component (``q1t``, then ``b && q1t(t) ? b(t) : ...``), and that
+    component can carry ``onMount`` actions.
     """
+    if isinstance(column, _BINARY_TYPES):
+        column = _decode_binary(column)
+    value = _normalize_view_value(value)
     if _is_error_column(column):
         redacted = redact_error_payload({column: value})
         if isinstance(redacted, dict) and column in redacted:
             value = redacted[column]
     if isinstance(value, (dict, list)):
         value = redact_error_payload(value)
-        return json.dumps(value, ensure_ascii=False)
+        return json.dumps(value, ensure_ascii=False, default=_json_default)
     return value
 
 
