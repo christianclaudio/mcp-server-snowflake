@@ -918,12 +918,12 @@ def test_apps_dependencies() -> None:
     dependencies = project["dependencies"]
     manifest_dependencies = manifest["environment"]["dependencies"]
     for specs in (dependencies, manifest_dependencies):
-        assert "fastmcp[apps]>=4.2.10" in specs
+        assert "fastmcp[apps]>=4.2.11" in specs
         assert "prefab-ui>=0.22.0,<=0.22.0" in specs
-        assert "fastmcp>=4.2.10" in specs
+        assert "fastmcp>=4.2.11" in specs
     extras = project["optional-dependencies"]
-    assert extras["code-mode"] == ["fastmcp[code-mode]>=4.2.10"]
-    assert "fastmcp[code-mode]>=4.2.10" in extras["dev"]
+    assert extras["code-mode"] == ["fastmcp[code-mode]>=4.2.11"]
+    assert "fastmcp[code-mode]>=4.2.11" in extras["dev"]
     lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
     prefab = next(package for package in lock["package"] if package["name"] == "prefab-ui")
     assert prefab["version"] == "0.22.0"
