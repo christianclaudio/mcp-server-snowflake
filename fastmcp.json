@@ -6,7 +6,7 @@
   },
   "environment": {
     "dependencies": [
-      "mcp>=2.3.0",
+      "mcp>=2.4.1",
       "fastmcp>=4.2.11",
       "fastmcp[apps]>=4.2.11",
       "prefab-ui>=0.22.0,<=0.22.0",
