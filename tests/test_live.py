@@ -759,10 +759,17 @@ def _cortex_analyst_expected(tool_name: str, text: str) -> bool:
 
 
 def _generate_semantic_model_placeholder(tool_name: str, text: str) -> bool:
-    """True when generate_semantic_model reports the known placeholder-source error."""
-    return tool_name == "cortex_generate_semantic_model" and _contains_any(
-        text, (_GENERATE_SEMANTIC_MODEL_PLACEHOLDER,)
-    )
+    """True when generate_semantic_model reports only the known placeholder-source error.
+
+    The tool joins multiple SSE errors with ``"; "``. A placeholder fragment plus any
+    other error is not the known probe failure and must not pass.
+    """
+    if tool_name != "cortex_generate_semantic_model":
+        return False
+    inner = _status_error_message(text)
+    body = inner if inner is not None else text
+    parts = [part.strip() for part in body.split(";") if part.strip()]
+    return bool(parts) and all(_contains_any(part, (_GENERATE_SEMANTIC_MODEL_PLACEHOLDER,)) for part in parts)
 
 
 def _cortex_skip_requested() -> bool:
@@ -2154,6 +2161,23 @@ async def test_generate_semantic_model_placeholder_does_not_pass_other_tools(
     )
     assert (await dispatch_tool_call(srv, "cortex_suggest_search", False))[0] == "FAIL"
     srv.call_tool.return_value = _json_result({"status": "error", "error": "warehouse suspended"}, is_error=True)
+    assert (await dispatch_tool_call(srv, "cortex_generate_semantic_model", False))[0] == "FAIL"
+
+
+@pytest.mark.asyncio
+async def test_generate_semantic_model_placeholder_with_another_error_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A placeholder error joined with an unrelated error is not the known probe failure."""
+    monkeypatch.delenv("SNOWFLAKE_MCP_E2E_SKIP_CORTEX", raising=False)
+    mixed = (
+        "BAD_REQUEST: No valid source provided to generate semantic model.; INTERNAL: generation failed unexpectedly"
+    )
+    srv = AsyncMock()
+    srv.call_tool.side_effect = ToolError(json.dumps({"status": "error", "error": mixed}))
+    assert (await dispatch_tool_call(srv, "cortex_generate_semantic_model", False))[0] == "FAIL"
+    srv.call_tool.side_effect = None
+    srv.call_tool.return_value = _json_result({"status": "error", "error": mixed}, is_error=True)
     assert (await dispatch_tool_call(srv, "cortex_generate_semantic_model", False))[0] == "FAIL"
 
 
