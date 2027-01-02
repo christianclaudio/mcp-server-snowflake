@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
 from fastmcp import FastMCP
+from pydantic import Field
 
 from snowflake_mcp.connection import (
     QUOTED_NAME_NOTE,
@@ -518,33 +519,44 @@ def register_compute_gap_tools(mcp: FastMCP, client: SnowflakeClient) -> None:
     @mcp.tool(
         name="add_notebook_live_version",
         description=(
-            "Add a notebook live version. ALTER NOTEBOOK has no SQL form for this. Requires confirmation. "
-            "https://docs.snowflake.com/en/user-guide/ui-snowsight/notebooks"
+            "Add a notebook live version. from_last is required: true sets the live version from the last "
+            "version, false otherwise. ALTER NOTEBOOK has no SQL form for this. Requires confirmation. "
+            "https://docs.snowflake.com/en/developer-guide/snowflake-rest-api/reference/notebook"
         ),
     )
     async def snowflake_add_notebook_live_version(
         notebook_name: str,
         database: str,
         schema_name: str,
-        from_last: bool | None = None,
+        from_last: Annotated[
+            bool | None,
+            Field(
+                description=(
+                    "Required. True sets the LIVE version to the LAST version of the notebook; false otherwise."
+                )
+            ),
+        ] = None,
         comment: str | None = None,
         confirm: bool = False,
     ) -> dict[str, Any]:
         """``POST .../notebooks/{name}:add-live-version``.
 
-        Query parameters ``fromLast`` and ``comment`` match the notebook specification.
+        ``from_last`` is required. Query parameters ``fromLast`` and ``comment`` match the notebook specification.
+        https://docs.snowflake.com/en/developer-guide/snowflake-rest-api/reference/notebook
         """
         deny_write(client)
         require_confirm(confirm, f"To add a live version to notebook '{notebook_name}', set confirm=True.")
-        if from_last is not None and not isinstance(from_last, bool):
+        if from_last is None:
+            raise status_error(
+                "from_last is required: true to set the live version from the last version, false otherwise."
+            )
+        if not isinstance(from_last, bool):
             raise status_error("from_last must be a boolean.")
         path = (
             f"/api/v2/databases/{quote_path(database)}/schemas/{quote_path(schema_name)}"
             f"/notebooks/{quote_path(notebook_name)}:add-live-version"
         )
-        query: dict[str, Any] = {}
-        if from_last is not None:
-            query["fromLast"] = from_last
+        query: dict[str, Any] = {"fromLast": from_last}
         if comment is not None:
             query["comment"] = comment
         result = _rest(client, "POST", path, query=query)

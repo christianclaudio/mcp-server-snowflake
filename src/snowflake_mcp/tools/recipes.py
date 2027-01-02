@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import Annotated, Any
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+from pydantic import Field
 
 from snowflake_mcp.connection import (
     Identifier,
@@ -22,6 +23,35 @@ from snowflake_mcp.connection import (
 from snowflake_mcp.errors import SafetyViolationError, redact_error_payload, status_error
 from snowflake_mcp.tools.tables import qualify_table_target
 from snowflake_mcp.tools.warehouses import VALID_WAREHOUSE_SIZES
+
+_COPY_INTO_DOCS = "https://docs.snowflake.com/en/sql-reference/sql/copy-into-location"
+_FILE_FORMAT_BARE = frozenset({"CSV", "JSON", "PARQUET"})
+_FILE_FORMAT_PREFIX = re.compile(r"^(TYPE|FORMAT_NAME)\s*=\s*(.*)$", re.IGNORECASE | re.DOTALL)
+_FILE_FORMAT_ERROR = (
+    "file_format must be CSV, JSON, PARQUET, TYPE = CSV|JSON|PARQUET [options], or FORMAT_NAME = 'name'. "
+    "To use a named file format, pass FORMAT_NAME = 'DB.SCHEMA.MY_FORMAT'."
+)
+_FILE_FORMAT_FIELD = (
+    "COPY INTO file format. Default TYPE = PARQUET. Bare CSV, JSON, or PARQUET (any case) become TYPE = <X>. "
+    "TYPE = ... and FORMAT_NAME = ... pass through. "
+    f"{_COPY_INTO_DOCS}"
+)
+
+
+def _normalize_export_file_format(file_format: str) -> str:
+    """Normalize ``file_format`` for ``COPY INTO ... FILE_FORMAT = (...)``.
+
+    Bare CSV, JSON, or PARQUET become ``TYPE = <X>``. ``TYPE =`` and ``FORMAT_NAME =`` pass through.
+    Anything else is refused before SQL.
+    https://docs.snowflake.com/en/sql-reference/sql/copy-into-location
+    """
+    stripped = file_format.strip()
+    if stripped.upper() in _FILE_FORMAT_BARE:
+        return f"TYPE = {stripped.upper()}"
+    matched = _FILE_FORMAT_PREFIX.match(stripped)
+    if matched is not None and matched.group(2).strip():
+        return file_format
+    raise status_error(_FILE_FORMAT_ERROR)
 
 
 def register_recipe_tools(mcp: FastMCP, client: SnowflakeClient) -> None:
@@ -265,22 +295,32 @@ def register_recipe_tools(mcp: FastMCP, client: SnowflakeClient) -> None:
 
     @mcp.tool(
         name="export_query_to_stage",
-        description="Composite recipe: Unload query results to a stage as Parquet or CSV files.",
+        description=(
+            "Composite recipe: Unload query results to a stage as Parquet or CSV files. "
+            "file_format defaults to TYPE = PARQUET. Bare CSV, JSON, or PARQUET (any case) become TYPE = <X>. "
+            f"TYPE = ... and FORMAT_NAME = ... pass through. {_COPY_INTO_DOCS}"
+        ),
     )
     async def snowflake_export_query_to_stage(
         query: str,
         stage_location: str,
-        file_format: str = "TYPE = PARQUET",
+        file_format: Annotated[str, Field(description=_FILE_FORMAT_FIELD)] = "TYPE = PARQUET",
         header: bool = True,
     ) -> dict[str, Any]:
-        """Unload query to stage."""
+        """Unload query to stage.
+
+        ``file_format`` defaults to ``TYPE = PARQUET``. Bare ``CSV``, ``JSON``, or ``PARQUET`` become
+        ``TYPE = <X>``. ``TYPE = ...`` and ``FORMAT_NAME = ...`` pass through.
+        https://docs.snowflake.com/en/sql-reference/sql/copy-into-location
+        """
         enforce_caller_read_only_sql(query, tool="recipes_export_query_to_stage")
         if read_only_enabled(client.config):
             raise SafetyViolationError("Denied in read-only mode.")
+        normalized_format = _normalize_export_file_format(file_format)
         try:
             target = stage_location if stage_location.startswith("@") else f"@{stage_location}"
             header_str = "TRUE" if header else "FALSE"
-            sql = f"COPY INTO {target} FROM ({query}) FILE_FORMAT = ({file_format}) HEADER = {header_str}"
+            sql = f"COPY INTO {target} FROM ({query}) FILE_FORMAT = ({normalized_format}) HEADER = {header_str}"
             res = client.execute_query(sql)
             return {"status": "success", "stage_target": target, "result": res.get("data")}
         except Exception as e:

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import Annotated, Any
 
 from fastmcp import FastMCP
+from pydantic import Field
 
 from snowflake_mcp.connection import (
     QUOTED_NAME_NOTE,
@@ -41,10 +42,167 @@ _MESSAGES_HEADERS = {"anthropic-version": "2023-06-01"}
 _SEARCH_DOCS = "https://docs.snowflake.com/en/sql-reference/sql/create-cortex-search"
 _REST_DOCS = "https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-rest-api"
 _ANALYST_SPEC = "https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-analyst/rest-api"
+_VERIFIED_QUERY_DOCS = "https://docs.snowflake.com/en/user-guide/views-semantic/verified-query-suggestions"
+_ANALYST_OPTIMIZATION_DOCS = (
+    "https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-analyst/analyst-optimization"
+)
+_UNDOCUMENTED_BODY = "Snowflake does not publicly document the request body."
+_VERIFIED_QUERY_REQUEST = f"{_UNDOCUMENTED_BODY} Related page (it does not define this body): {_VERIFIED_QUERY_DOCS}"
+_OPTIMIZATION_REQUEST = (
+    f"{_UNDOCUMENTED_BODY} Related page (it does not define this body): {_ANALYST_OPTIMIZATION_DOCS}"
+)
 
 
 def _columns(names: list[str]) -> str:
     return ", ".join(quote_ident(name) for name in names)
+
+
+def _agent_payload(row: object) -> dict[str, Any] | None:
+    """Top-level DATA_AGENT_RUN object from one result row, or None when the row is not that shape."""
+    if not isinstance(row, dict):
+        return None
+    raw = row["RESPONSE"] if "RESPONSE" in row else row.get("response")
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str):
+        return None
+    try:
+        decoded = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return decoded if isinstance(decoded, dict) else None
+
+
+def _agent_error_code(value: object) -> str | None:
+    """Non-empty string or non-bool integer ``error_code``, else None."""
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    if isinstance(value, str) and not value:
+        return None
+    return str(value)
+
+
+def _raise_agent_run_error(data: object) -> None:
+    """Raise when a DATA_AGENT_RUN row's top-level object carries ``error_code`` and ``message``.
+
+    Nested message errors, warnings, and in-progress responses are left unchanged.
+    https://docs.snowflake.com/en/sql-reference/functions/data_agent_run-snowflake-cortex
+    """
+    if not isinstance(data, list):
+        return
+    for row in data:
+        payload = _agent_payload(row)
+        if payload is None:
+            continue
+        code = _agent_error_code(payload.get("error_code"))
+        message = payload.get("message")
+        if code is None or not isinstance(message, str):
+            continue
+        details: dict[str, Any] = {}
+        if "request_id" in payload and payload["request_id"] is not None:
+            details["request_id"] = payload["request_id"]
+        raise status_error(f"{code}: {message}", **details)
+
+
+def _sse_events(text: str) -> list[tuple[str, str]]:
+    """Split an SSE stream into ``(event, data)`` pairs.
+
+    Lines split on CRLF, CR, and LF. A blank line or EOF dispatches the current event.
+    Comment lines are ignored. Multiple ``data:`` lines join with a newline after one optional
+    leading space.
+    """
+    events: list[tuple[str, str]] = []
+    event_name = ""
+    data_lines: list[str] = []
+    saw_field = False
+
+    def dispatch() -> None:
+        nonlocal event_name, data_lines, saw_field
+        if saw_field:
+            events.append((event_name, "\n".join(data_lines)))
+        event_name = ""
+        data_lines = []
+        saw_field = False
+
+    for line in re.split(r"\r\n|\n|\r", text):
+        if line == "":
+            dispatch()
+            continue
+        if line.startswith(":"):
+            continue
+        if ":" in line:
+            field, _, value = line.partition(":")
+            if value.startswith(" "):
+                value = value[1:]
+        else:
+            field, value = line, ""
+        if field == "event":
+            event_name = value
+            saw_field = True
+        elif field == "data":
+            data_lines.append(value)
+            saw_field = True
+    dispatch()
+    return events
+
+
+def _error_entry(code: object, message: object) -> str:
+    """One ``code: message`` fragment for a collected SSE error."""
+    code_text = "" if code is None else str(code)
+    message_text = "" if message is None else str(message)
+    if code_text and message_text:
+        return f"{code_text}: {message_text}"
+    return code_text or message_text or "error"
+
+
+def _raise_semantic_model_sse_error(result: object) -> None:
+    """Raise when a fast-generation SSE body reports ``event: error`` or ``json_proto.errors``.
+
+    Dict, ``None``, and successful streams are left unchanged. Only this tool parses SSE.
+    """
+    if not isinstance(result, str):
+        return
+    collected: list[str] = []
+    request_id: object | None = None
+    for event_name, data in _sse_events(result):
+        if event_name == "done" or data == "done":
+            continue
+        payload: Any = None
+        parsed = False
+        if data:
+            try:
+                payload = json.loads(data)
+                parsed = True
+            except json.JSONDecodeError:
+                parsed = False
+        if event_name == "error":
+            if parsed and isinstance(payload, dict):
+                collected.append(_error_entry(payload.get("code"), payload.get("message")))
+                if request_id is None and payload.get("request_id") is not None:
+                    request_id = payload.get("request_id")
+            else:
+                collected.append(data or "error")
+        if not parsed or not isinstance(payload, dict):
+            continue
+        proto = payload.get("json_proto")
+        if not isinstance(proto, dict):
+            continue
+        errors = proto.get("errors")
+        if isinstance(errors, list) and errors:
+            for item in errors:
+                if isinstance(item, dict):
+                    collected.append(_error_entry(item.get("code"), item.get("message")))
+                else:
+                    collected.append(str(item))
+            extensions = proto.get("extensions")
+            if request_id is None and isinstance(extensions, dict) and extensions.get("request_id") is not None:
+                request_id = extensions.get("request_id")
+    if not collected:
+        return
+    details: dict[str, Any] = {}
+    if request_id is not None:
+        details["request_id"] = request_id
+    raise status_error("; ".join(collected), **details)
 
 
 def _rest(client: SnowflakeClient, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
@@ -97,6 +255,7 @@ def register_cortex_gap_tools(mcp: FastMCP, client: SnowflakeClient) -> None:
                 args += ", TRUE" if create_thread_if_not_present else ", FALSE"
             sql = f"SELECT SNOWFLAKE.CORTEX.DATA_AGENT_RUN({args}) AS response"
             res = run_sql(client, sql)
+            _raise_agent_run_error(res.get("data"))
             return {"status": "success", "agent": agent_ref, "result": res.get("data")}
         except Exception as exc:
             failure = status_error(exc)
@@ -396,12 +555,18 @@ def register_cortex_gap_tools(mcp: FastMCP, client: SnowflakeClient) -> None:
 
     @mcp.tool(
         name="suggest_verified_queries",
-        description=f"Suggest verified queries for a semantic model. Read-only. {_ANALYST_SPEC}",
+        description=(
+            "Suggest verified queries for a semantic model. Read-only. "
+            f"{_UNDOCUMENTED_BODY} Related page (it does not define this body): {_VERIFIED_QUERY_DOCS}"
+        ),
     )
-    async def snowflake_suggest_verified_queries(request: dict[str, Any]) -> dict[str, Any]:
+    async def snowflake_suggest_verified_queries(
+        request: Annotated[dict[str, Any], Field(description=_VERIFIED_QUERY_REQUEST)],
+    ) -> dict[str, Any]:
         """``POST /api/v2/cortex/analyst/verified-query-suggestions``.
 
-        ``request`` is the JSON body from the Cortex Analyst specification.
+        Snowflake does not publicly document the request body. The related page is
+        verified-query suggestions; that page does not define this body.
         """
         return await _analyst(client, "/api/v2/cortex/analyst/verified-query-suggestions", request)
 
@@ -411,7 +576,9 @@ def register_cortex_gap_tools(mcp: FastMCP, client: SnowflakeClient) -> None:
     )
     async def snowflake_generate_semantic_model(request: dict[str, Any]) -> dict[str, Any]:
         """``POST /api/v2/cortex/analyst/fast-generation``."""
-        return await _analyst(client, "/api/v2/cortex/analyst/fast-generation", request)
+        result = await _analyst(client, "/api/v2/cortex/analyst/fast-generation", request)
+        _raise_semantic_model_sse_error(result.get("result"))
+        return result
 
     @mcp.tool(
         name="preselect_semantic_model_tables",
@@ -423,18 +590,36 @@ def register_cortex_gap_tools(mcp: FastMCP, client: SnowflakeClient) -> None:
 
     @mcp.tool(
         name="suggest_semantic_model_metrics",
-        description=f"Suggest filters and metrics for a semantic model. Read-only. {_ANALYST_SPEC}",
+        description=(
+            "Suggest filters and metrics for a semantic model. Read-only. "
+            f"{_UNDOCUMENTED_BODY} Related page (it does not define this body): {_VERIFIED_QUERY_DOCS}"
+        ),
     )
-    async def snowflake_suggest_semantic_model_metrics(request: dict[str, Any]) -> dict[str, Any]:
-        """``POST /api/v2/cortex/analyst/filters-and-metrics-suggestions``."""
+    async def snowflake_suggest_semantic_model_metrics(
+        request: Annotated[dict[str, Any], Field(description=_VERIFIED_QUERY_REQUEST)],
+    ) -> dict[str, Any]:
+        """``POST /api/v2/cortex/analyst/filters-and-metrics-suggestions``.
+
+        Snowflake does not publicly document the request body. The related page is
+        verified-query suggestions; that page does not define this body.
+        """
         return await _analyst(client, "/api/v2/cortex/analyst/filters-and-metrics-suggestions", request)
 
     @mcp.tool(
         name="list_semantic_model_optimizations",
-        description=f"List agentic semantic-model optimizations. Read-only. {_ANALYST_SPEC}",
+        description=(
+            "List agentic semantic-model optimizations. Read-only. "
+            f"{_UNDOCUMENTED_BODY} Related page (it does not define this body): {_ANALYST_OPTIMIZATION_DOCS}"
+        ),
     )
-    async def snowflake_list_semantic_model_optimizations(request: dict[str, Any]) -> dict[str, Any]:
-        """``POST /api/v2/cortex/analyst/agentic-optimizations`` (a list, per the specification)."""
+    async def snowflake_list_semantic_model_optimizations(
+        request: Annotated[dict[str, Any], Field(description=_OPTIMIZATION_REQUEST)],
+    ) -> dict[str, Any]:
+        """``POST /api/v2/cortex/analyst/agentic-optimizations`` (a list, per the specification).
+
+        Snowflake does not publicly document the request body. The related page is
+        analyst optimization; that page does not define this body.
+        """
         return await _analyst(client, "/api/v2/cortex/analyst/agentic-optimizations", request, "optimizations")
 
     @mcp.tool(

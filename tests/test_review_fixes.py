@@ -55,7 +55,12 @@ _GATED: dict[str, dict[str, Any]] = {
     "compute_services_commit_streamlit_version": {"streamlit_name": "A"},
     "compute_services_pull_streamlit_from_git": {"streamlit_name": "A"},
     "compute_services_push_streamlit_to_git": {"streamlit_name": "A"},
-    "compute_services_add_notebook_live_version": {"notebook_name": "N", "database": "DB", "schema_name": "SCH"},
+    "compute_services_add_notebook_live_version": {
+        "notebook_name": "N",
+        "database": "DB",
+        "schema_name": "SCH",
+        "from_last": True,
+    },
     "compute_services_commit_notebook_version": {"notebook_name": "N", "database": "DB", "schema_name": "SCH"},
     "cortex_suspend_search_service": {"service_name": "S", "target": "SERVING"},
     "cortex_resume_search_service": {"service_name": "S"},

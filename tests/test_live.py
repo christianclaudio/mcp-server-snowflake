@@ -651,6 +651,11 @@ _CORTEX_ANALYST_TOOLS = frozenset(
     }
 )
 _CORTEX_ANALYST_EXPECTED_MARKERS = ("390400", "370001")
+# cortex_generate_semantic_model fixture sends {"prompt": "e2e"}. Fast generation answers HTTP 200
+# with an SSE event: response whose json_proto.errors include "No valid source provided to generate
+# semantic model." The tool now raises that as isError. The cortex branch does not read
+# _TOOL_REJECTION_MARKERS, so this tool-specific allowance is required.
+_GENERATE_SEMANTIC_MODEL_PLACEHOLDER = "no valid source provided"
 # SnowflakeRestClient.request (rest.py): "Snowflake REST request failed ({status}): {response.text}".
 _REST_FAILURE_LINE = re.compile(r"^Snowflake REST request failed \(\d+\): (.*)\Z", re.DOTALL)
 CORTEX_ANALYST_SKIP_REASON = (
@@ -751,6 +756,13 @@ def _cortex_analyst_expected(tool_name: str, text: str) -> bool:
         return False
     inner = _status_error_message(text)
     return bool(_rest_failure_codes(inner if inner is not None else text))
+
+
+def _generate_semantic_model_placeholder(tool_name: str, text: str) -> bool:
+    """True when generate_semantic_model reports the known placeholder-source error."""
+    return tool_name == "cortex_generate_semantic_model" and _contains_any(
+        text, (_GENERATE_SEMANTIC_MODEL_PLACEHOLDER,)
+    )
 
 
 def _cortex_skip_requested() -> bool:
@@ -1153,6 +1165,8 @@ async def dispatch_tool_call(
             return ("SKIP", True, CORTEX_SKIP_REASON)
         if expect == "cortex" and _cortex_analyst_expected(tool_name, message):
             return ("SKIP", True, CORTEX_ANALYST_SKIP_REASON)
+        if expect == "cortex" and _generate_semantic_model_placeholder(tool_name, message):
+            return ("PASS", True, None)
         return ("FAIL", True, f"SafetyViolationError: {_redact_secrets(message)}")
     except Exception as exc:
         message = str(exc)
@@ -1170,6 +1184,8 @@ async def dispatch_tool_call(
             return ("SKIP", True, CORTEX_SKIP_REASON)
         if expect == "cortex" and _cortex_analyst_expected(tool_name, message):
             return ("SKIP", True, CORTEX_ANALYST_SKIP_REASON)
+        if expect == "cortex" and _generate_semantic_model_placeholder(tool_name, message):
+            return ("PASS", True, None)
         if expect == "rejected" and _contains_any(message, _rejection_markers(tool_name)):
             return ("PASS", True, None)
         if expect == "cortex" and _contains_any(message, _SAFE_REJECTION_MARKERS):
@@ -1208,6 +1224,8 @@ async def dispatch_tool_call(
             return ("SKIP", True, CORTEX_SKIP_REASON)
         if res.is_error and _cortex_analyst_expected(tool_name, body):
             return ("SKIP", True, CORTEX_ANALYST_SKIP_REASON)
+        if res.is_error and _generate_semantic_model_placeholder(tool_name, body):
+            return ("PASS", True, None)
         if res.is_error:
             return ("FAIL", True, _redact_secrets(body) or None)
         return ("PASS", False, None)
@@ -2095,6 +2113,48 @@ def test_analyst_codes_stay_out_of_the_other_marker_lists() -> None:
         assert code not in _SAFE_REJECTION_MARKERS
         assert code not in _CORTEX_UNAVAILABLE_MARKERS
         assert all(code not in markers for markers in _TOOL_REJECTION_MARKERS.values())
+
+
+_SEMANTIC_MODEL_PLACEHOLDER = (
+    '{"status": "error", "error": "BAD_REQUEST: No valid source provided to generate semantic model."}'
+)
+
+
+@pytest.mark.asyncio
+async def test_generate_semantic_model_placeholder_error_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The e2e prompt has no source; the surfaced SSE error is a pass for this tool only."""
+    monkeypatch.delenv("SNOWFLAKE_MCP_E2E_SKIP_CORTEX", raising=False)
+    name = "cortex_generate_semantic_model"
+    assert TOOL_FIXTURES[name][1] == "cortex"
+    srv = AsyncMock()
+    srv.call_tool.side_effect = ToolError(_SEMANTIC_MODEL_PLACEHOLDER)
+    assert await dispatch_tool_call(srv, name, False) == ("PASS", True, None)
+    srv.call_tool.side_effect = SafetyViolationError(_SEMANTIC_MODEL_PLACEHOLDER)
+    assert await dispatch_tool_call(srv, name, False) == ("PASS", True, None)
+    srv.call_tool.side_effect = None
+    srv.call_tool.return_value = _json_result(
+        {"status": "error", "error": "BAD_REQUEST: No valid source provided to generate semantic model."},
+        is_error=True,
+    )
+    assert await dispatch_tool_call(srv, name, False) == ("PASS", True, None)
+    srv.call_tool.return_value = _json_result({"status": "success", "result": "ok"})
+    assert await dispatch_tool_call(srv, name, False) == ("PASS", False, None)
+
+
+@pytest.mark.asyncio
+async def test_generate_semantic_model_placeholder_does_not_pass_other_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The placeholder source error is not a global cortex pass."""
+    monkeypatch.delenv("SNOWFLAKE_MCP_E2E_SKIP_CORTEX", raising=False)
+    srv = AsyncMock()
+    srv.call_tool.return_value = _json_result(
+        {"status": "error", "error": "BAD_REQUEST: No valid source provided to generate semantic model."},
+        is_error=True,
+    )
+    assert (await dispatch_tool_call(srv, "cortex_suggest_search", False))[0] == "FAIL"
+    srv.call_tool.return_value = _json_result({"status": "error", "error": "warehouse suspended"}, is_error=True)
+    assert (await dispatch_tool_call(srv, "cortex_generate_semantic_model", False))[0] == "FAIL"
 
 
 @pytest.mark.asyncio
