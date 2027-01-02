@@ -57,6 +57,8 @@ def _kwargs(fn: Any, *, confirm: bool) -> dict[str, Any]:
             kwargs[name] = "x NUMBER"
         elif name == "returns":
             kwargs[name] = "NUMBER"
+        elif name == "from_last":
+            kwargs[name] = True
         elif param.annotation in {int, "int"}:
             kwargs[name] = 1
         elif param.default is not inspect.Parameter.empty:
